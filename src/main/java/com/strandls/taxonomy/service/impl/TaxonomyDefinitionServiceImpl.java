@@ -2189,6 +2189,12 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		assign.setTargetMatchDatabaseName(cols[3] != null ? cellText(row.getCell(cols[3])) : null);
 	}
 
+	/** True when any of the name source / match values was filled in for this row. */
+	private static boolean hasTargetSource(BatchUpload assign) {
+		return assign.getTargetNameSourceId() != null || assign.getTargetViaDatasource() != null
+				|| assign.getTargetMatchId() != null || assign.getTargetMatchDatabaseName() != null;
+	}
+
 	@Override
 	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart) throws IOException {
 		return assignUpload(request, filePart, null, null, null, null);
@@ -2481,6 +2487,12 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					if (assign.getHierarchy() == null) {
 						assign.setHierarchy(String.valueOf(row.getCell(7)).replace("|", ";"));
 					}
+					// Name source ID / via datasource / match ID / match database name from the
+					// mapped columns: any filled-in value is saved, so the row is an update
+					setTargetSource(assign, row, targetSourceCols);
+					if (hasTargetSource(assign)) {
+						update = true;
+					}
 					if (!validate) {
 						assign.setAction("ERROR");
 					} else {
@@ -2496,7 +2508,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					if (positionMap.containsKey(row.getRowNum())) {
 						assign.setPositionHier(positionMap.get(row.getRowNum()));
 					}
-					setTargetSource(assign, row, targetSourceCols);
 					result.add(assign);
 				} else {
 					// Create
