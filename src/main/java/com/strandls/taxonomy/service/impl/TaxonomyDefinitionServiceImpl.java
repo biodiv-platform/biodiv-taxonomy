@@ -2138,9 +2138,16 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return findById(prevTaxonId);
 	}
 
-	// Given Names sheet: NameAction comes right after TargetAcceptedId (13).
-	// Keep in step with the export in biodiv-ui name-matching/index.tsx.
-	private static final int GIVEN_NAME_ACTION_COL = 14;
+	// Given Names sheet columns (0-based) read by position. Keep in step with the export
+	// in biodiv-ui name-matching/index.tsx: ScientificName 0, TaxonConceptId 1,
+	// GroupName 2, SpeciesId 3, MatchedName 4, MatchedStatus 5, MatchedPosition 6,
+	// MatchedHierarchy 7, MatchedRank 8, MatchedAcceptedId 9, MatchedAcceptedName 10,
+	// TargetStatus 11, TargetPosition 12, TargetRank 13, TargetAcceptedId 14, NameAction 15.
+	private static final int GIVEN_TARGET_STATUS_COL = 11;
+	private static final int GIVEN_TARGET_POSITION_COL = 12;
+	private static final int GIVEN_TARGET_RANK_COL = 13;
+	private static final int GIVEN_TARGET_ACCEPTED_ID_COL = 14;
+	private static final int GIVEN_NAME_ACTION_COL = 15;
 
 	/** Cell as trimmed text (numbers without ".0"), or null when missing/blank. */
 	private static String cellText(Cell cell) {
@@ -2288,10 +2295,10 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					Cell taxonIdCell = workbook.getSheetAt(0).getRow(index).getCell(1);
 
 					String value = String.valueOf(h.getCell(9));
-					Cell statusCell = workbook.getSheetAt(0).getRow(index).getCell(10);
+					Cell statusCell = workbook.getSheetAt(0).getRow(index).getCell(GIVEN_TARGET_STATUS_COL);
 					Cell matchedStatusCell = workbook.getSheetAt(0).getRow(index).getCell(5);
 
-					Cell positionCell = workbook.getSheetAt(0).getRow(index).getCell(11);
+					Cell positionCell = workbook.getSheetAt(0).getRow(index).getCell(GIVEN_TARGET_POSITION_COL);
 					Cell matchedPositionCell = workbook.getSheetAt(0).getRow(index).getCell(6);
 					if (positionCell != null && positionCell != matchedPositionCell) {
 						matchedPositionCell = positionCell;
@@ -2343,10 +2350,10 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					assign.setTaxonId(String.valueOf(taxonCell));
 					Boolean update = false;
 					Boolean validate = true;
-					Cell statusCell = row.getCell(10);
+					Cell statusCell = row.getCell(GIVEN_TARGET_STATUS_COL);
 					Cell matchedStatusCell = row.getCell(5);
-					Cell acceptedCell = row.getCell(13);
-					Cell positionCell = row.getCell(11);
+					Cell acceptedCell = row.getCell(GIVEN_TARGET_ACCEPTED_ID_COL);
+					Cell positionCell = row.getCell(GIVEN_TARGET_POSITION_COL);
 					Cell matchedPositionCell = row.getCell(6);
 					Cell rankCell = row.getCell(8);
 					String position = "";
@@ -2514,15 +2521,15 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					BatchUpload assign = new BatchUpload();
 					assign.setScientificName(String.valueOf(cell));
 					// assign.setTaxonId(String.valueOf(taxonCell));
-					assign.setStatus(String.valueOf(row.getCell(10)));
-					assign.setPosition(String.valueOf(row.getCell(11)));
+					assign.setStatus(String.valueOf(row.getCell(GIVEN_TARGET_STATUS_COL)));
+					assign.setPosition(String.valueOf(row.getCell(GIVEN_TARGET_POSITION_COL)));
 					assign.setHierarchy(String.valueOf(row.getCell(7)).replace("|", ";"));
-					Cell rankCell = row.getCell(12);
+					Cell rankCell = row.getCell(GIVEN_TARGET_RANK_COL);
 					if (rankCell == null) {
 						assign.setAction("ERROR");
 						assign.setError("Cannot create without rank.");
-					} else if (String.valueOf(row.getCell(10)).equals("SYNONYM")) {
-						Cell acceptedId = row.getCell(13);
+					} else if (String.valueOf(row.getCell(GIVEN_TARGET_STATUS_COL)).equals("SYNONYM")) {
+						Cell acceptedId = row.getCell(GIVEN_TARGET_ACCEPTED_ID_COL);
 						if (acceptedId == null) {
 							assign.setAction("ERROR");
 							assign.setError("Cannot create without acceptedId");
@@ -2531,7 +2538,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 							assign.setAction("CREATE");
 							assign.setRank(String.valueOf(rankCell).toLowerCase());
 						}
-					} else if (String.valueOf(row.getCell(10)).equals("ACCEPTED")) {
+					} else if (String.valueOf(row.getCell(GIVEN_TARGET_STATUS_COL)).equals("ACCEPTED")) {
 						Boolean validate = false;
 						List<String> create = new ArrayList<>();
 						String hierarchy = "";
