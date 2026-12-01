@@ -37,6 +37,11 @@ import com.strandls.taxonomy.pojo.response.NameMatching;
  * {@value TaxonomyNameMatchingThread#DETAILS_SHEET} sheet. Files processed
  * before that sheet existed fall back to the summary text, where only name,
  * rank, status, id and speciesId are available.
+ *
+ * Given-name and synonym matches that are SYNONYMs also carry "acceptedNames":
+ * the accepted taxa they point to, each {id, name} (from accepted_ids and
+ * accepted_names in Elasticsearch); null when not a synonym, or for files
+ * processed before this was added.
  */
 public final class NameMatchingResultReader {
 
@@ -54,6 +59,8 @@ public final class NameMatchingResultReader {
 	static final String COL_TAXON_ID = "Taxon Id";
 	static final String COL_ACCEPTED_ID = "Accepted Id";
 	static final String COL_SPECIES_ID = "Species Id";
+	/** Optional: files processed before it was added don't have it */
+	static final String COL_ACCEPTED_NAMES = "Accepted Names";
 	static final String COL_SYNONYMS = "Synonym Matches";
 	static final String COL_CNAME_MATCHES = "Common Name Matches";
 	static final String RANK_COL_SUFFIX = " Match";
@@ -67,6 +74,9 @@ public final class NameMatchingResultReader {
 	/** "Name (rank, status, id=1, speciesId=2)" followed by "; " or end of text. */
 	private static final Pattern DESCRIBED_MATCH = Pattern
 			.compile("(.+?) \\(([^,()]*), ([^,()]*), id=(\\d+|-)(?:, speciesId=(\\d+))?\\)(?:; |$)");
+
+	/** "Name [id=1]" (id may be "-") followed by "; " or end of text */
+	private static final Pattern ACCEPTED_NAME = Pattern.compile("(.+?) \\[id=(\\d+|-)\\](?:; |$)");
 
 	/** "Lang: name (id=1,2)" */
 	private static final Pattern CNAME_MATCH = Pattern.compile("^(.*?): (.*) \\(id=([\\d,]+)\\)$");
@@ -327,6 +337,10 @@ public final class NameMatchingResultReader {
 				optMatch.put("acceptedId", d.get("acceptedId"));
 				optMatch.put("speciesId",
 						d.get("speciesId") instanceof Number ? ((Number) d.get("speciesId")).longValue() : null);
+				// Synonym-column matches only (written by the thread for synonyms, not rank columns)
+				if (TaxonomyNameMatchingThread.DETAIL_SYNONYM.equals(kind)) {
+					optMatch.put("acceptedNames", d.get("acceptedNames"));
+				}
 				matches.add(optMatch);
 			}
 			return matches;
@@ -343,6 +357,9 @@ public final class NameMatchingResultReader {
 			List<String> acceptedIds = perMatch(row, COL_ACCEPTED_ID, n);
 			List<String> ids = perMatch(row, COL_TAXON_ID, n);
 			List<String> speciesIds = perMatch(row, COL_SPECIES_ID, n);
+			List<String> acceptedNames = resultCols.containsKey(COL_ACCEPTED_NAMES)
+					? perMatch(row, COL_ACCEPTED_NAMES, n)
+					: null;
 
 			List<Object> optMatches = new ArrayList<>();
 			for (int i = 0; i < n; i++) {
@@ -356,6 +373,7 @@ public final class NameMatchingResultReader {
 				optMatch.put("acceptedId", toIdList(acceptedIds.get(i)));
 				optMatch.put("id", toLong(ids.get(i)));
 				optMatch.put("speciesId", toLong(speciesIds.get(i)));
+				optMatch.put("acceptedNames", acceptedNames == null ? null : parseAcceptedNames(acceptedNames.get(i)));
 				optMatches.add(optMatch);
 			}
 			return optMatches;
@@ -464,6 +482,27 @@ public final class NameMatchingResultReader {
 			logger.warn("Could not parse match description from position {}: '{}'", pos, text);
 		}
 		return matches;
+	}
+
+	/** "Name [id=1]; Name2 [id=2]" -> [{id, name}, ...] */
+	static List<Map<String, Object>> parseAcceptedNames(String text) {
+		if (text == null || text.isEmpty()) {
+			return null;
+		}
+		List<Map<String, Object>> taxa = new ArrayList<>();
+		Matcher m = ACCEPTED_NAME.matcher(text);
+		int pos = 0;
+		while (pos < text.length() && m.find(pos) && m.start() == pos) {
+			Map<String, Object> taxon = new LinkedHashMap<>();
+			taxon.put("id", toLong(m.group(2)));
+			taxon.put("name", MISSING.equals(m.group(1)) ? null : m.group(1));
+			taxa.add(taxon);
+			pos = m.end();
+		}
+		if (pos < text.length()) {
+			logger.warn("Could not parse accepted names from position {}: '{}'", pos, text);
+		}
+		return taxa.isEmpty() ? null : taxa;
 	}
 
 	/** "Lang: name (id=1,2) | ..." -> {"name#Lang": 1} (first id) */

@@ -49,7 +49,7 @@ import com.strandls.utility.pojo.ParsedName;
  * Result columns, in order:
  * <ul>
  * <li>Match Status, Match Count, Matched Name, Matched Rank, Matched Status,
- * Position, Group, Hierarchy, Taxon Id, Accepted Id, Species Id</li>
+ * Position, Group, Hierarchy, Taxon Id, Accepted Id, Species Id, Accepted Names</li>
  * <li>Synonym Matches (only if a synonym column was given)</li>
  * <li>Common Name Matches, Unmatched Common Names (only if a common-name column
  * was given)</li>
@@ -58,6 +58,11 @@ import com.strandls.utility.pojo.ParsedName;
  * When a name has several matches, each per-match column lists the values in
  * the same order, separated by " | ", so the n-th value of every column belongs
  * to the same match.
+ *
+ * For a match that is a SYNONYM, the accepted name(s) it points to (accepted_ids
+ * and accepted_names of the Elasticsearch match) are saved: in "Accepted Names"
+ * for the given name, and as "acceptedNames" in the details JSON for
+ * synonym-column matches.
  */
 public class TaxonomyNameMatchingThread implements Runnable {
 
@@ -84,6 +89,7 @@ public class TaxonomyNameMatchingThread implements Runnable {
 
 	private static final int NAME_MATCH_BATCH_SIZE = 1000;
 	private static final int NAME_PARSE_BATCH_SIZE = 1000;
+	private static final String SYNONYM_STATUS = "SYNONYM";
 
 	/** Excel's hard limit on characters in a single cell. */
 	private static final int MAX_CELL_LENGTH = 32767;
@@ -126,7 +132,7 @@ public class TaxonomyNameMatchingThread implements Runnable {
 
 	private static final String[] MAIN_RESULT_COLUMNS = { "Match Status", "Match Count", "Matched Name",
 			"Matched Rank", "Matched Status", "Position", "Group", "Hierarchy", "Taxon Id", "Accepted Id",
-			"Species Id" };
+			"Species Id", "Accepted Names" };
 
 	private final Logger logger = LoggerFactory.getLogger(TaxonomyNameMatchingThread.class);
 
@@ -409,6 +415,10 @@ public class TaxonomyNameMatchingThread implements Runnable {
 				s.put("id", id);
 				s.put("acceptedId", m.get("accepted_ids"));
 				s.put("speciesId", id == null ? null : speciesIds.get(id));
+				// Given names and synonyms only, not rank columns
+				if (DETAIL_SYNONYM.equals(kind)) {
+					s.put("acceptedNames", acceptedNamesOf(match));
+				}
 				slim.add(s);
 			}
 			String json = JSON.writeValueAsString(slim);
@@ -522,6 +532,14 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		setText(row, col++, String.join(MATCH_SEPARATOR, ids));
 		setText(row, col++, joinField(matches, "accepted_ids"));
 		setText(row, col++, String.join(MATCH_SEPARATOR, sids));
+
+		// Accepted names of synonym matches: "Name [id=1]; Name2 [id=2]" per match
+		List<String> accepted = new ArrayList<>();
+		for (Object match : matches) {
+			String a = formatAcceptedNames(acceptedNamesOf(match));
+			accepted.add(a.isEmpty() ? MISSING : a);
+		}
+		setText(row, col++, String.join(MATCH_SEPARATOR, accepted));
 
 		// ---- Synonyms ----
 		if (synonym != -1) {
@@ -725,6 +743,64 @@ public class TaxonomyNameMatchingThread implements Runnable {
 			parts.add(v.toString());
 		}
 		return String.join(",", parts);
+	}
+
+	/**
+	 * Accepted names of a match whose status is SYNONYM, from its accepted_ids and
+	 * accepted_names (same order) as {id, name}; null for any other match.
+	 */
+	private static List<Map<String, Object>> acceptedNamesOf(Object match) {
+		Map<?, ?> m = (Map<?, ?>) match;
+		if (!SYNONYM_STATUS.equalsIgnoreCase(fmt(m.get("status")))) {
+			return null;
+		}
+		List<?> ids = asList(m.get("accepted_ids"));
+		List<?> names = asList(m.get("accepted_names"));
+		List<Map<String, Object>> result = new ArrayList<>();
+		for (int i = 0; i < Math.max(ids.size(), names.size()); i++) {
+			Long id = i < ids.size() ? toLong(ids.get(i)) : null;
+			String name = i < names.size() && names.get(i) != null ? names.get(i).toString().trim() : null;
+			if (id == null && (name == null || name.isEmpty())) {
+				continue;
+			}
+			Map<String, Object> taxon = new LinkedHashMap<>();
+			taxon.put("id", id);
+			taxon.put("name", name == null || name.isEmpty() ? null : name);
+			result.add(taxon);
+		}
+		return result.isEmpty() ? null : result;
+	}
+
+	private static List<?> asList(Object value) {
+		if (value instanceof List) {
+			return (List<?>) value;
+		}
+		return value == null ? new ArrayList<>() : List.of(value);
+	}
+
+	private static Long toLong(Object value) {
+		if (value instanceof Number) {
+			return ((Number) value).longValue();
+		}
+		try {
+			return value == null ? null : Long.valueOf(value.toString().trim());
+		} catch (NumberFormatException e) {
+			return null;
+		}
+	}
+
+	/** "Name [id=1]; Name2 [id=2]"; read back by NameMatchingResultReader */
+	private static String formatAcceptedNames(List<Map<String, Object>> taxa) {
+		if (taxa == null || taxa.isEmpty()) {
+			return "";
+		}
+		List<String> parts = new ArrayList<>();
+		for (Map<String, Object> t : taxa) {
+			String name = fmt(t.get("name"));
+			Object id = t.get("id");
+			parts.add((name.isEmpty() ? MISSING : name) + " [id=" + (id == null ? MISSING : id) + "]");
+		}
+		return String.join("; ", parts);
 	}
 
 	private static Long taxonIdOf(Object match) {
