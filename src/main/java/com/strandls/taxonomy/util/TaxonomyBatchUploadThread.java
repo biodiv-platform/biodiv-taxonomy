@@ -387,9 +387,12 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	// ------------------------------------------------------------------
 
 	private static void recordChange(List<String> changes, String field, Object oldValue, Object newValue) {
-		if (changes != null) {
-			changes.add(field + ": " + (oldValue == null ? "-" : oldValue) + " --> " + newValue);
+		String oldText = oldValue == null ? "" : String.valueOf(oldValue).trim();
+		String newText = newValue == null ? "" : String.valueOf(newValue).trim();
+		if (changes == null || oldText.equals(newText)) {
+			return; // nothing actually changed (e.g. "RAW --> RAW")
 		}
+		changes.add(field + ": " + (oldText.isEmpty() ? "-" : oldText) + " --> " + newText);
 	}
 
 	/** "name (id)" for an activity description; just the id if the taxon can't be read. */
@@ -492,7 +495,13 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	private void processSpeciesPageBatch(List<String> batch, Long userId, BatchCounters counters) {
 
 		if (!batch.isEmpty()) {
-			taxonomyEventProducer.sendTaxonomyUpdate(batch, false, true, false);
+			// Species creates the pages and logs "Created species" as the uploader,
+			// so the message carries who uploaded and their Authorization header.
+			Map<String, Object> speciesCreate = new LinkedHashMap<>();
+			speciesCreate.put("userId", userId);
+			speciesCreate.put("authHeader", authHeader);
+			speciesCreate.put("creates", new ArrayList<>(batch));
+			taxonomyEventProducer.sendTaxonomyUpdate(speciesCreate, false, true, false);
 		}
 	}
 
