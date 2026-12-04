@@ -2602,7 +2602,8 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 
 		TaxonomyBatchUploadThread batchUploadThread = new TaxonomyBatchUploadThread(userId, confirmRequests,
 				taxonomyDao, taxonomyRegistryDao, acceptedSynonymDao, taxonomyCache, taxonomyESUpdate,
-				taxonomyEventProducer, commonNameSerivce, utilityServiceApi);
+				taxonomyEventProducer, commonNameSerivce, utilityServiceApi, logActivity,
+				request.getHeader(HttpHeaders.AUTHORIZATION));
 		Thread thread = new Thread(batchUploadThread, "taxonomy-batch-upload-" + userId);
 		thread.start();
 
