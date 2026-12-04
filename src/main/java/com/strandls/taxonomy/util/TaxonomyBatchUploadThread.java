@@ -250,8 +250,8 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				if ("CREATE".equals(req.getSpeciesId()) && acceptedId != null) {
 					speciesPagecreate.add(req.getScientificName() + "|" + acceptedId);
 				}
-				addSynonyms(req, acceptedId, userId, counters, taxonIds, updates, updateIds, null);
-				addCommonNames(req, acceptedId, languageMapping, null);
+				addSynonyms(req, acceptedId, userId, counters, taxonIds, updates, updateIds);
+				addCommonNames(req, acceptedId, languageMapping);
 				taxonIds.add(acceptedId);
 			} catch (Exception e) {
 				rowFailed(counters, "create", req, e);
@@ -270,8 +270,10 @@ public class TaxonomyBatchUploadThread implements Runnable {
 
 		for (TaxonomyDefinition t : taxa) {
 			try {
+				String oldPosition = t.getPosition();
 				t.setPosition(positionbatch.get(t.getId()));
 				t = update(t);
+				logPositionUpdated(t.getId(), oldPosition, t.getPosition());
 				TaxonomyBulkUpdateData update = new TaxonomyBulkUpdateData();
 				update.setPosition(t.getPosition());
 				update.setTargetId(t.getId());
@@ -302,6 +304,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 
 		for (BatchUpload req : batch) {
 			// Everything that changed for this taxon, logged as one "Taxon updated"
+			// (synonyms, common names and hierarchy get their own activities)
 			List<String> changes = new ArrayList<>();
 			Long acceptedId = null;
 			try {
@@ -309,8 +312,8 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				if (acceptedId == null) {
 					continue; // malformed entry, skipped (same as original)
 				}
-				addSynonyms(req, acceptedId, userId, counters, taxonIds, updates, updateIds, changes);
-				addCommonNames(req, acceptedId, languageMapping, changes);
+				addSynonyms(req, acceptedId, userId, counters, taxonIds, updates, updateIds);
+				addCommonNames(req, acceptedId, languageMapping);
 				taxonIds.add(acceptedId);
 			} catch (Exception e) {
 				rowFailed(counters, "update", req, e);
@@ -383,12 +386,6 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 	}
 
-	private static void recordChange(List<String> changes, String change) {
-		if (changes != null) {
-			changes.add(change);
-		}
-	}
-
 	/** "name (id)" for an activity description; just the id if the taxon can't be read. */
 	private String describeTaxon(Long taxonId) {
 		try {
@@ -399,10 +396,53 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 	}
 
-	/** Same activity the single create screen logs. */
+	/** Name of a taxon, or its id if it can't be read. */
+	private String taxonName(Long taxonId) {
+		try {
+			TaxonomyDefinition taxon = taxonomyDao.findById(taxonId);
+			return taxon != null ? taxon.getName() : String.valueOf(taxonId);
+		} catch (Exception e) {
+			return String.valueOf(taxonId);
+		}
+	}
+
+	/** One activity on a taxon's feed (types must be on the activity service's taxonomy lists). */
+	private void logTaxon(Long taxonId, Long activityId, String activityType, String desc) {
+		logActivity.logTaxonomyActivities(authHeader, desc, taxonId, taxonId, "taxonomy", activityId, activityType);
+	}
+
+	/** Same activity the single create screen logs (also for hierarchy nodes created on the way). */
 	private void logCreated(TaxonomyDefinition taxon) {
-		logActivity.logTaxonomyActivities(authHeader, "Taxon created : " + taxon.getName(), taxon.getId(),
-				taxon.getId(), "taxonomy", taxon.getId(), "Taxon created");
+		logTaxon(taxon.getId(), taxon.getId(), "Taxon created", "Taxon created : " + taxon.getName());
+	}
+
+	/** Same as the single synonym screen: on the accepted name's feed. */
+	private void logSynonymAdded(Long acceptedId, Long synonymId, String synonymName) {
+		logTaxon(acceptedId, synonymId, "Added synonym", "Added synonym : " + synonymName);
+	}
+
+	/** Same three activities as the single "transfer synonym" action. */
+	private void logSynonymTransferred(Long prevAcceptedId, Long newAcceptedId, Long synonymId, String synonymName) {
+		logTaxon(prevAcceptedId, synonymId, "Deleted synonym", "Deleted synonym : " + synonymName);
+		logSynonymAdded(newAcceptedId, synonymId, synonymName);
+		logTaxon(synonymId, newAcceptedId, "Transferred synonynm", "Transferred synonym to : " + taxonName(newAcceptedId));
+	}
+
+	/** Same as the single common name screen: on the taxon's feed. */
+	private void logCommonNameAdded(Long taxonId, CommonName commonName) {
+		logTaxon(taxonId, commonName.getId(), "Added common name", "Added common name : " + commonName.getName());
+	}
+
+	private void logHierarchyEdited(Long taxonId) {
+		logTaxon(taxonId, taxonId, "Taxon hierarchy edited", "Taxon hierarchy edited : " + taxonName(taxonId));
+	}
+
+	private void logPositionUpdated(Long taxonId, String oldPosition, String newPosition) {
+		if (newPosition == null || newPosition.equals(oldPosition)) {
+			return;
+		}
+		logTaxon(taxonId, taxonId, "Taxon position updated",
+				"Taxon position updated  : " + oldPosition + "-->" + newPosition);
 	}
 
 	/** One activity with every change made to the taxon in this upload; nothing if nothing changed. */
@@ -486,9 +526,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 						taxonomyDefinition = update(taxonomyDefinition);
 					}
 					counters.givenCreated++;
-					if (isGivenName) {
-						logCreated(taxonomyDefinition);
-					}
+					logCreated(taxonomyDefinition);
 
 					Long taxonId = taxonomyDefinition.getId();
 					acceptedId = taxonId;
@@ -513,9 +551,10 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				if (applyTargetSource(taxonomyDefinition, req)) {
 					taxonomyDefinition = update(taxonomyDefinition);
 				}
-				acceptedSynonymDao.createAcceptedSynonym((long) Double.parseDouble(req.getAcceptedId()),
-						taxonomyDefinition.getId());
+				Long rowAcceptedId = (long) Double.parseDouble(req.getAcceptedId());
+				acceptedSynonymDao.createAcceptedSynonym(rowAcceptedId, taxonomyDefinition.getId());
 				logCreated(taxonomyDefinition);
+				logSynonymAdded(rowAcceptedId, taxonomyDefinition.getId(), taxonomyDefinition.getName());
 				acceptedId = taxonomyDefinition.getId();
 			} catch (UnRecongnizedRankException | TaxonCreationException e) {
 				// TODO Auto-generated catch block
@@ -635,6 +674,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 							taxonIds.addAll(acceptedIds);
 							taxonIds.addAll(acceptedSynonymDao.findSynonymIdsByAcceptedIds(acceptedIds));
 							taxonomyDao.updatePath(path.toString().substring(1), taxonPath);
+							logHierarchyEdited(Long.parseLong(id));
 						}
 						continue;
 					}
@@ -653,6 +693,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 						path.append(".").append(htaxonomyDefinition.getId());
 						taxonomyRegistryDao.createRegistry(null, path.toString().substring(1), rank, htaxonomyDefinition.getId(), userId,
 								null);
+						logCreated(htaxonomyDefinition);
 
 						createMapping.put(parsedName, htaxonomyDefinition.getId());
 
@@ -667,6 +708,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 
 				taxonomyRegistryDao.createRegistry(null, path.toString().substring(1), lastRank, acceptedId, userId,
 						null);
+				logHierarchyEdited(acceptedId);
 
 				hierar = taxonomyRegistryDao.getPathToRoot(acceptedId, null);
 				List<Breadcrumb> breadCrumbs = new ArrayList<>();
@@ -783,7 +825,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	}
 
 	private void addSynonyms(BatchUpload req, Long acceptedId, Long userId, BatchCounters counters, List<Long> taxonIds,
-			List<TaxonomyBulkUpdateData> updates, List<Long> updateIds, List<String> changes) {
+			List<TaxonomyBulkUpdateData> updates, List<Long> updateIds) {
 		if (req.getSynonyms() == null) {
 			return;
 		}
@@ -808,7 +850,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 					acceptedSynonymDao.createAcceptedSynonym(acceptedId, taxonomyDefinition.getId());
 					taxonIds.add(taxonomyDefinition.getId());
 					counters.synCreated++;
-					recordChange(changes, "Synonym added: " + taxonomyDefinition.getName());
+					logSynonymAdded(acceptedId, taxonomyDefinition.getId(), taxonomyDefinition.getName());
 				} catch (TaxonCreationException e) {
 					counters.synError++;
 				}
@@ -816,8 +858,10 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				if (parts[3].contains("#")) {
 					Long taxonId = (long) Double.parseDouble(parts[1]);
 					TaxonomyDefinition taxonomyDefinition = taxonomyDao.findById(taxonId);
+					String oldPosition = taxonomyDefinition.getPosition();
 					taxonomyDefinition.setPosition(parts[3].split("#")[1]);
 					taxonomyDefinition = update(taxonomyDefinition);
+					logPositionUpdated(taxonId, oldPosition, taxonomyDefinition.getPosition());
 					TaxonomyBulkUpdateData update = new TaxonomyBulkUpdateData();
 					update.setPosition(taxonomyDefinition.getPosition());
 					update.setTargetId(taxonId);
@@ -831,7 +875,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 							taxonId);
 					acceptedSynonym.setAcceptedId(newTaxonId);
 					acceptedSynonymDao.update(acceptedSynonym);
-					recordChange(changes, "Synonym moved here: " + parts[0] + " (from " + describeTaxon(prevAcceptedId) + ")");
+					logSynonymTransferred(prevAcceptedId, newTaxonId, taxonId, parts[0]);
 
 					taxonIds.add(prevAcceptedId);
 					taxonIds.add(newTaxonId);
@@ -896,7 +940,9 @@ public class TaxonomyBatchUploadThread implements Runnable {
 
 					// Update the status for given taxon node.
 					taxonomyDefinition = update(taxonomyDefinition);
-					recordChange(changes, "Accepted name made a synonym of this taxon: " + taxonomyDefinition.getName());
+					logTaxon(taxonId, taxonId, "Taxon status updated",
+							"Taxon status updated : " + TaxonomyStatus.ACCEPTED.name() + "-->" + TaxonomyStatus.SYNONYM.name());
+					logSynonymAdded(newTaxonId, taxonId, taxonomyDefinition.getName());
 
 					TaxonomyBulkUpdateData update = new TaxonomyBulkUpdateData();
 
@@ -922,8 +968,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 	}
 
-	private void addCommonNames(BatchUpload req, Long acceptedId, Map<String, Long> languageMapping,
-			List<String> changes) {
+	private void addCommonNames(BatchUpload req, Long acceptedId, Map<String, Long> languageMapping) {
 		Map<Long, String[]> languageIdToCommonNames = new HashMap<>();
 		if (req.getCommonNames() == null) {
 			return;
@@ -954,7 +999,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		List<CommonName> added = commonNameSerivce.addCommonNames(acceptedId, languageIdToCommonNames, null);
 		if (added != null) {
 			for (CommonName cn : added) {
-				recordChange(changes, "Common name added: " + cn.getName());
+				logCommonNameAdded(acceptedId, cn);
 			}
 		}
 	}
