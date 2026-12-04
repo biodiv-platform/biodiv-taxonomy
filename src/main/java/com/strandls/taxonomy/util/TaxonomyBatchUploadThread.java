@@ -30,6 +30,7 @@ import com.strandls.taxonomy.pojo.response.TaxonomyRegistryResponse;
 import com.strandls.taxonomy.service.CommonNameSerivce;
 import com.strandls.taxonomy.service.exception.TaxonCreationException;
 import com.strandls.taxonomy.service.exception.UnRecongnizedRankException;
+import com.strandls.activity.pojo.TaxonomyActivityLogging;
 import com.strandls.taxonomy.service.impl.LogActivities;
 import com.strandls.taxonomy.service.impl.TaxonomyESOperation;
 import com.strandls.utility.ApiException;
@@ -65,6 +66,8 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	private final LogActivities logActivity;
 	// Authorization header of the upload request; the activity service needs it
 	private final String authHeader;
+	// Activities waiting to be sent; sent in bulk, LogActivities.BULK_SIZE at a time
+	private final List<TaxonomyActivityLogging> pendingActivities = new ArrayList<>();
 
 	public TaxonomyBatchUploadThread(Long userId, List<BatchUpload> confirmRequests,
 			TaxonomyDefinitionDao taxonomyDao, TaxonomyRegistryDao taxonomyRegistryDao,
@@ -124,6 +127,9 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		} catch (Exception e) {
 			logger.error("Taxonomy batch upload by user {} failed after {} ms (counts so far {}): {}", userId,
 					System.currentTimeMillis() - started, counters.summary(), e.getMessage(), e);
+		} finally {
+			// whatever is left (also when the job failed part-way)
+			flushActivities();
 		}
 	}
 
@@ -406,9 +412,32 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 	}
 
-	/** One activity on a taxon's feed (types must be on the activity service's taxonomy lists). */
+	/**
+	 * Queues one activity for a taxon's feed (types must be on the activity
+	 * service's taxonomy lists). Sent in bulk once {@link LogActivities#BULK_SIZE}
+	 * are waiting, and the rest at the end of the job.
+	 */
 	private void logTaxon(Long taxonId, Long activityId, String activityType, String desc) {
-		logActivity.logTaxonomyActivities(authHeader, desc, taxonId, taxonId, "taxonomy", activityId, activityType);
+		pendingActivities.add(
+				LogActivities.taxonomyActivity(desc, taxonId, taxonId, "taxonomy", activityId, activityType));
+		if (pendingActivities.size() >= LogActivities.BULK_SIZE) {
+			flushActivities();
+		}
+	}
+
+	/** Sends the queued activities to the activity service's bulk endpoint. */
+	private void flushActivities() {
+		if (pendingActivities.isEmpty()) {
+			return;
+		}
+		try {
+			logActivity.logTaxonomyActivitiesBulk(authHeader, new ArrayList<>(pendingActivities));
+		} catch (Exception e) {
+			logger.error("Taxonomy batch upload by user {}: sending {} activities failed: {}", userId,
+					pendingActivities.size(), e.getMessage(), e);
+		} finally {
+			pendingActivities.clear();
+		}
 	}
 
 	/** Same activity the single create screen logs (also for hierarchy nodes created on the way). */
@@ -453,7 +482,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		// The sheet holds "old#new" when the name changes; show the current name
 		String[] names = req.getScientificName().split("#");
 		String desc = "Taxon updated : " + names[names.length - 1] + "\n" + String.join("\n", changes);
-		logActivity.logTaxonomyActivities(authHeader, desc, taxonId, taxonId, "taxonomy", taxonId, "Taxon updated");
+		logTaxon(taxonId, taxonId, "Taxon updated", desc);
 	}
 
 	private boolean isCreateRequest(BatchUpload req) {
