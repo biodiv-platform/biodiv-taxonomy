@@ -104,8 +104,10 @@ import com.strandls.taxonomy.util.AbstractService;
 import com.strandls.taxonomy.util.TaxonomyBatchUploadThread;
 import com.strandls.taxonomy.util.TaxonomyCache;
 import com.strandls.taxonomy.util.TaxonomyEventProducer;
+import com.strandls.taxonomy.util.TaxonomyListCSVThread;
 import com.strandls.taxonomy.util.TaxonomyListMinimalData;
 import com.strandls.taxonomy.util.TaxonomyUtil;
+import com.strandls.user.controller.UserServiceApi;
 import com.strandls.utility.ApiException;
 import com.strandls.utility.controller.UtilityServiceApi;
 import com.strandls.utility.pojo.Language;
@@ -174,6 +176,9 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 
 	@Inject
 	private Headers headers;
+
+	@Inject
+	private UserServiceApi userService;
 
 	private final Logger logger = LoggerFactory.getLogger(TaxonomyDefinitionServiceImpl.class);
 
@@ -2608,6 +2613,19 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		thread.start();
 
 		return "Batch upload started for " + confirmRequests.size() + " rows";
+	}
+
+	@Override
+	public void csvDownload(HttpServletRequest request, Long taxonId, String rankList, String statusList,
+			String positionList, String url, String authorId) {
+		String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+		userService = headers.addUserHeader(userService, authHeader);
+		activityService = headers.addActivityHeader(activityService, authHeader);
+
+		TaxonomyListCSVThread csvThread = new TaxonomyListCSVThread(this, esServicesApi, objectMapper, userService,
+				activityService, taxonId, rankList, statusList, positionList, url, authorId);
+		Thread thread = new Thread(csvThread);
+		thread.start();
 	}
 
 	@Override

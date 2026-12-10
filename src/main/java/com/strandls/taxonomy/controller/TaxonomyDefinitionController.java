@@ -636,8 +636,32 @@ public class TaxonomyDefinitionController {
 			@Parameter(description = "Position list") @QueryParam("positionList") String positionList,
 			@Parameter(description = "Limit", example = "-1") @DefaultValue("-1") @QueryParam("limit") Integer limit,
 			@Parameter(description = "Offset id", example = "-1") @DefaultValue("-1") @QueryParam("offsetId") Long offsetId,
-			@Parameter(description = "Offset path") @QueryParam("offsetPath") String offsetPath) {
+			@Parameter(description = "Offset path") @QueryParam("offsetPath") String offsetPath,
+			@Parameter(description = "Author ID, used for csv_download when the token has no user id") @QueryParam("authorId") String authorId,
+			@Parameter(description = "Set to csv_download to mail the filtered list as a CSV file") @DefaultValue("list") @QueryParam("view") String view,
+			@Context UriInfo uriInfo) {
 		try {
+			if ("csv_download".equalsIgnoreCase(view)) {
+				String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+				if (authHeader == null || authHeader.isEmpty()) {
+					return Response.status(Status.UNAUTHORIZED).build();
+				}
+				if (taxonId == null) {
+					return Response.status(Status.BAD_REQUEST).entity("taxonId is required").build();
+				}
+				String userId = authorId;
+				try {
+					CommonProfile profile = AuthUtil.getProfileFromRequest(request);
+					if (profile != null && profile.getId() != null)
+						userId = profile.getId();
+				} catch (Exception e) {
+					// fall back to the authorId query param, as the species list does
+				}
+				taxonomyService.csvDownload(request, taxonId, rankList, statusList, positionList,
+						uriInfo.getRequestUri().toString(), userId);
+				return Response.status(Status.OK).build();
+			}
+
 			TaxonomyElasticNameListResponse result = taxonomyService.getEsTaxonList(request, taxonId, rankList,
 					statusList, positionList, limit, offsetId, offsetPath);
 			return Response.status(Status.OK).entity(result).build();

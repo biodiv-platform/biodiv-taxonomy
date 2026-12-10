@@ -86,6 +86,9 @@ public interface TaxonomyDefinitionSerivce {
 	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId, String rankList,
 			String statusList, String positionList, Integer limit, Long offsetId, String offsetPath);
 
+	public void csvDownload(HttpServletRequest request, Long taxonId, String rankList, String statusList,
+			String positionList, String url, String authorId);
+
 	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart) throws IOException;
 
 	/**
