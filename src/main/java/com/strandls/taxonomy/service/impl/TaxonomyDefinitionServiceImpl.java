@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -2632,6 +2633,14 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId,
 			String rankListString, String statusListString, String positionListString, Integer limit, Long offsetId,
 			String offsetPath) {
+		return getEsTaxonList(request, taxonId, rankListString, statusListString, positionListString, limit, offsetId,
+				offsetPath, true);
+	}
+
+	@Override
+	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId,
+			String rankListString, String statusListString, String positionListString, Integer limit, Long offsetId,
+			String offsetPath, boolean includeAggregation) {
 		List<TaxonomyListMinimalData> taxonomyListMinimal = new ArrayList<TaxonomyListMinimalData>();
 		List<Rank> ranks = rankService.getAllRank(request);
 		String offset_tree = null;
@@ -2771,10 +2780,12 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			totalCount = result.getTotalDocuments();
 			MapAggregationResponse aggregationResponse = new MapAggregationResponse();
 			documents = result.getDocuments();
-			if (offsetId == -1) {
+			if (includeAggregation && offsetId == -1) {
 				String omiter = null;
 
-				Map<String, AggregationResponse> mapAggResponse = new HashMap<String, AggregationResponse>();
+				// filled from three threads at once, so it must be thread-safe: a plain HashMap
+				// could drop a result and leave it null below
+				Map<String, AggregationResponse> mapAggResponse = new ConcurrentHashMap<String, AggregationResponse>();
 
 				int totalLatch = 3;
 				// latch count down
@@ -2826,11 +2837,16 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					throw new RuntimeException("Aggregation interrupted", e);
 				}
 
-				aggregationResponse.setGroupStatus(mapAggResponse.get("status.keyword").getGroupAggregation());
+				// an aggregation that failed or timed out is left out instead of failing the whole list
+				AggregationResponse statusAgg = mapAggResponse.get("status.keyword");
+				AggregationResponse rankAgg = mapAggResponse.get("rank.keyword");
+				AggregationResponse positionAgg = mapAggResponse.get("position.keyword");
 
-				aggregationResponse.setGroupRank(mapAggResponse.get("rank.keyword").getGroupAggregation());
+				aggregationResponse.setGroupStatus(statusAgg != null ? statusAgg.getGroupAggregation() : null);
 
-				aggregationResponse.setGroupPosition(mapAggResponse.get("position.keyword").getGroupAggregation());
+				aggregationResponse.setGroupRank(rankAgg != null ? rankAgg.getGroupAggregation() : null);
+
+				aggregationResponse.setGroupPosition(positionAgg != null ? positionAgg.getGroupAggregation() : null);
 			}
 			for (MapDocument document : documents) {
 				try {

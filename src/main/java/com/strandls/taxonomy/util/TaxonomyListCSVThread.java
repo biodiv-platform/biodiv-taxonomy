@@ -111,9 +111,10 @@ public class TaxonomyListCSVThread implements Runnable {
 			String offsetPath = "";
 
 			while (true) {
-				// The request is only used to fetch ranks, which needs no user context
+				// The request is only used to fetch ranks, which needs no user context.
+				// Filter counts are skipped: the CSV does not use them.
 				TaxonomyElasticNameListResponse page = taxonomyService.getEsTaxonList(null, taxonId, rankList,
-						statusList, positionList, PAGE_SIZE, offsetId, offsetPath);
+						statusList, positionList, PAGE_SIZE, offsetId, offsetPath, false);
 
 				List<TaxonomyListMinimalData> items = page == null ? null : page.getTaxonomyNameListItems();
 				if (items == null || items.isEmpty())
