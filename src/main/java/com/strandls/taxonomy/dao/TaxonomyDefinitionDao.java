@@ -6,7 +6,9 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
@@ -28,6 +30,7 @@ import com.strandls.taxonomy.pojo.response.TaxonomyNamelistItem;
 import com.strandls.taxonomy.service.exception.TaxonCreationException;
 import com.strandls.taxonomy.util.AbstractDAO;
 import com.strandls.taxonomy.util.TaxonomyUtil;
+import com.strandls.utility.pojo.Language;
 import com.strandls.utility.pojo.ParsedName;
 
 import jakarta.inject.Inject;
@@ -539,5 +542,28 @@ public class TaxonomyDefinitionDao extends AbstractDAO<TaxonomyDefinition, Long>
 		} finally {
 			session.close();
 		}
+	}
+	
+	public Map<String, Long> fetchByListOfNames(List<String> languageNames) {
+	    String qry = "SELECT id, name FROM public.language WHERE name IN (:languageNames)";
+	    Session session = sessionFactory.openSession();
+	    Map<String, Long> result = new HashMap<>();
+	    try {
+	        NativeQuery<Object[]> query = session.createNativeQuery(qry, Object[].class);
+	        query.setParameterList("languageNames", languageNames);
+	        List<Object[]> rows = query.getResultList();
+
+	        for (Object[] row : rows) {
+	            Long id = ((Number) row[0]).longValue();
+	            String name = (String) row[1];
+	            result.put(name, id);
+	        }
+
+	    } catch (Exception e) {
+	        logger.error(e.getMessage());
+	    } finally {
+	        session.close();
+	    }
+	    return result;
 	}
 }

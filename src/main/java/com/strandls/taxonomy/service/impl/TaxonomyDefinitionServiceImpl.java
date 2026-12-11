@@ -7,20 +7,32 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.util.NumberToTextConverter;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.glassfish.jersey.media.multipart.FormDataBodyPart;
 import org.glassfish.jersey.media.multipart.FormDataMultiPart;
@@ -36,6 +48,7 @@ import com.strandls.activity.pojo.Activity;
 import com.strandls.activity.pojo.CommentLoggingData;
 import com.strandls.authentication_utility.util.AuthUtil;
 import com.strandls.esmodule.controllers.EsServicesApi;
+import com.strandls.esmodule.pojo.AggregationResponse;
 import com.strandls.esmodule.pojo.Breadcrumb;
 import com.strandls.esmodule.pojo.MapAndBoolQuery;
 import com.strandls.esmodule.pojo.MapAndMatchPhraseQuery;
@@ -48,7 +61,10 @@ import com.strandls.esmodule.pojo.MapOrRangeQuery;
 import com.strandls.esmodule.pojo.MapResponse;
 import com.strandls.esmodule.pojo.MapSearchParams;
 import com.strandls.esmodule.pojo.MapSearchQuery;
+import com.strandls.esmodule.pojo.TaxonMatchQuery;
 import com.strandls.esmodule.pojo.TaxonomyUpdateData;
+import com.strandls.esmodule.pojo.TaxonomyBulkUpdateData;
+import com.strandls.esmodule.pojo.TaxonomyBulkUpdateRequest;
 import com.strandls.esmodule.pojo.MapSearchParams.SortTypeEnum;
 import com.strandls.taxonomy.Headers;
 import com.strandls.taxonomy.dao.AcceptedSynonymDao;
@@ -57,6 +73,7 @@ import com.strandls.taxonomy.dao.TaxonomyDefinitionDao;
 import com.strandls.taxonomy.dao.TaxonomyRegistryDao;
 import com.strandls.taxonomy.pojo.AcceptedSynonym;
 import com.strandls.taxonomy.pojo.CommonName;
+import com.strandls.taxonomy.pojo.MapAggregationResponse;
 import com.strandls.taxonomy.pojo.Rank;
 import com.strandls.taxonomy.pojo.SynonymData;
 import com.strandls.taxonomy.pojo.TaxonomicNames;
@@ -68,6 +85,7 @@ import com.strandls.taxonomy.pojo.request.FileMetadata;
 import com.strandls.taxonomy.pojo.request.TaxonomyPositionUpdate;
 import com.strandls.taxonomy.pojo.request.TaxonomySave;
 import com.strandls.taxonomy.pojo.request.TaxonomyStatusUpdate;
+import com.strandls.taxonomy.pojo.response.BatchUpload;
 import com.strandls.taxonomy.pojo.response.BreadCrumb;
 import com.strandls.taxonomy.pojo.response.TaxonomyDefinitionAndRegistry;
 import com.strandls.taxonomy.pojo.response.TaxonomyDefinitionShow;
@@ -75,6 +93,7 @@ import com.strandls.taxonomy.pojo.response.TaxonomyElasticNameListResponse;
 import com.strandls.taxonomy.pojo.response.TaxonomyNameListResponse;
 import com.strandls.taxonomy.pojo.response.TaxonomyRegistryResponse;
 import com.strandls.taxonomy.pojo.response.TaxonomySearch;
+import com.strandls.taxonomy.pojo.response.NameMatching;
 import com.strandls.taxonomy.service.CommonNameSerivce;
 import com.strandls.taxonomy.service.RankSerivce;
 import com.strandls.taxonomy.service.TaxonomyDefinitionSerivce;
@@ -83,12 +102,16 @@ import com.strandls.taxonomy.service.TaxonomyRegistryService;
 import com.strandls.taxonomy.service.exception.TaxonCreationException;
 import com.strandls.taxonomy.service.exception.UnRecongnizedRankException;
 import com.strandls.taxonomy.util.AbstractService;
+import com.strandls.taxonomy.util.TaxonomyBatchUploadThread;
 import com.strandls.taxonomy.util.TaxonomyCache;
 import com.strandls.taxonomy.util.TaxonomyEventProducer;
+import com.strandls.taxonomy.util.TaxonomyListCSVThread;
 import com.strandls.taxonomy.util.TaxonomyListMinimalData;
 import com.strandls.taxonomy.util.TaxonomyUtil;
+import com.strandls.user.controller.UserServiceApi;
 import com.strandls.utility.ApiException;
 import com.strandls.utility.controller.UtilityServiceApi;
+import com.strandls.utility.pojo.Language;
 import com.strandls.utility.pojo.ParsedName;
 
 import jakarta.inject.Inject;
@@ -155,11 +178,16 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 	@Inject
 	private Headers headers;
 
+	@Inject
+	private UserServiceApi userService;
+
 	private final Logger logger = LoggerFactory.getLogger(TaxonomyDefinitionServiceImpl.class);
 
 	static final Long UPLOADER_ID = 1L;
 
 	private final String simpleFormatForDate = "yyyy-MM-dd'T'HH:mm:ss";
+
+	private final ExecutorService executor = Executors.newFixedThreadPool(3);
 
 	@Inject
 	public TaxonomyDefinitionServiceImpl(TaxonomyDefinitionDao dao) {
@@ -701,13 +729,167 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return result;
 	}
 
+	/** Max names sent to the bulk name-parser endpoint per request. */
+	private static final int NAME_PARSE_BATCH_SIZE = 1000;
+
+	/**
+	 * Parses all given names via the bulk endpoint, in batches. Names that could
+	 * not be parsed (or whose batch failed) are simply absent from the map.
+	 */
+	private Map<String, ParsedName> bulkParseNames(Collection<String> names) {
+		Map<String, ParsedName> parsedNames = new HashMap<>();
+		List<String> nameList = new ArrayList<>(names);
+
+		for (int start = 0; start < nameList.size(); start += NAME_PARSE_BATCH_SIZE) {
+			List<String> chunk = new ArrayList<>(
+					nameList.subList(start, Math.min(start + NAME_PARSE_BATCH_SIZE, nameList.size())));
+			try {
+				List<ParsedName> parsed = utilityServiceApi.getBulkNameParsed(chunk);
+				if (parsed == null) {
+					logger.warn("Bulk name parser returned null for batch starting at {}", start);
+					continue;
+				}
+				if (parsed.size() != chunk.size()) {
+					logger.warn("Bulk name parser returned {} results for {} names", parsed.size(), chunk.size());
+				}
+				for (int i = 0; i < Math.min(parsed.size(), chunk.size()); i++) {
+					if (parsed.get(i) != null) {
+						parsedNames.put(chunk.get(i), parsed.get(i));
+					}
+				}
+			} catch (Exception e) {
+				logger.error("Bulk name parsing failed for batch starting at {}: {}", start, e.getMessage());
+			}
+		}
+		return parsedNames;
+	}
+
+	/** Max match queries sent to the bulk match endpoint per request. */
+	private static final int NAME_MATCH_BATCH_SIZE = 1000;
+
+	/** Key for a (scientificText, canonicalText) pair in the match-result map. */
+	private static String matchKey(String scientificText, String canonicalText) {
+		return scientificText + "\u0000" + canonicalText;
+	}
+
+	/** Simple canonical form from the bulk-parse map, or null if unparsed. */
+	private static String canonicalOf(Map<String, ParsedName> parsedNames, String name) {
+		ParsedName p = parsedNames.get(name);
+		if (p == null || p.getCanonical() == null) {
+			return null;
+		}
+		String simple = p.getCanonical().getSimple();
+		return (simple == null || simple.isBlank()) ? null : simple;
+	}
+
+	/**
+	 * Adds a (scientificText, canonicalText) pair to the bulk match request, once.
+	 */
+	private static void addMatchQuery(Map<String, TaxonMatchQuery> queries, String scientificText,
+			String canonicalText) {
+		if (canonicalText == null) {
+			return;
+		}
+		queries.computeIfAbsent(matchKey(scientificText, canonicalText), k -> {
+			TaxonMatchQuery q = new TaxonMatchQuery();
+			q.setScientificText(scientificText);
+			q.setCanonicalText(canonicalText);
+			return q;
+		});
+	}
+
+	/**
+	 * Runs all match queries via the bulk match endpoint, in batches. Returns
+	 * matchKey -> list of matches (same shape as esServicesApi.match). Queries with
+	 * no matches, or whose batch failed, are absent from the map.
+	 */
+	private Map<String, List<Object>> bulkMatchNames(Map<String, TaxonMatchQuery> queries) {
+		Map<String, List<Object>> matchResults = new HashMap<>();
+		List<TaxonMatchQuery> queryList = new ArrayList<>(queries.values());
+
+		for (int start = 0; start < queryList.size(); start += NAME_MATCH_BATCH_SIZE) {
+			List<TaxonMatchQuery> chunk = new ArrayList<>(
+					queryList.subList(start, Math.min(start + NAME_MATCH_BATCH_SIZE, queryList.size())));
+			try {
+				// Endpoint is declared as Object in Swagger; actual body is a list of lists
+				Object raw = esServicesApi.bulkMatch(chunk);
+				if (!(raw instanceof List)) {
+					logger.warn("Bulk match returned unexpected type for batch starting at {}", start);
+					continue;
+				}
+				List<List<Object>> matched = (List<List<Object>>) raw;
+				if (matched.size() != chunk.size()) {
+					logger.warn("Bulk match returned {} results for {} queries", matched.size(), chunk.size());
+				}
+				for (int i = 0; i < Math.min(matched.size(), chunk.size()); i++) {
+					List<Object> m = matched.get(i);
+					if (m != null && !m.isEmpty()) {
+						TaxonMatchQuery q = chunk.get(i);
+						matchResults.put(matchKey(q.getScientificText(), q.getCanonicalText()), m);
+					}
+				}
+			} catch (Exception e) {
+				logger.error("Bulk match failed for batch starting at {}: {}", start, e.getMessage());
+			}
+		}
+		return matchResults;
+	}
+
+	/** Matches for a pair from the bulk results; empty list if none. */
+	private static List<Object> lookupMatches(Map<String, List<Object>> matchResults, String scientificText,
+			String canonicalText) {
+		List<Object> m = matchResults.get(matchKey(scientificText, canonicalText));
+		return m != null ? m : new ArrayList<>();
+	}
+
+	/**
+	 * taxonConceptId -> speciesId for the given taxon ids, via the bulk species-id
+	 * endpoint. Taxa with no species (or a failed call) are absent from the map.
+	 */
+	private Map<Long, Long> fetchSpeciesIds(List<Long> taxonConceptIds) {
+		Map<Long, Long> speciesIds = new HashMap<>();
+		if (taxonConceptIds.isEmpty()) {
+			return speciesIds;
+		}
+		try {
+			// Endpoint is declared as Object in Swagger; JSON keys arrive as strings
+			Object raw = esServicesApi.getBulkSpeciesIds(taxonConceptIds);
+			if (raw instanceof Map) {
+				for (Map.Entry<?, ?> e : ((Map<?, ?>) raw).entrySet()) {
+					if (e.getKey() != null && e.getValue() instanceof Number) {
+						speciesIds.put(Long.valueOf(e.getKey().toString()), ((Number) e.getValue()).longValue());
+					}
+				}
+			} else {
+				logger.warn("Bulk species id lookup returned unexpected type");
+			}
+		} catch (Exception e) {
+			logger.error("Bulk species id lookup failed for {} taxa: {}", taxonConceptIds.size(), e.getMessage());
+		}
+		return speciesIds;
+	}
+
 	@Override
-	public Map<String, Object> nameMatching(FormDataBodyPart filePart, Integer index) throws IOException {
+	public NameMatching nameMatching(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname,
+			String rank) throws IOException {
 		InputStream inputStream = filePart.getValueAs(InputStream.class);
 		Workbook workbook = new XSSFWorkbook(inputStream);
-		Map<String, Object> result = new LinkedHashMap<>();
-		List<Map<Object, Object>> values = new ArrayList<>();
+		NameMatching result = new NameMatching();
+		List<Map<String, Object>> values = new ArrayList<>();
+		Map<String, Object> synonymMap = new LinkedHashMap<>();
+		Map<String, Object> commonNameMap = new LinkedHashMap<>();
+		Map<String, Object> hierMap = new LinkedHashMap<>();
 		Sheet sheet = workbook.getSheetAt(0);
+
+		Map<Integer, String> rankMap = new HashMap<>();
+		if (rank != null && !rank.isBlank()) {
+			for (String ranki : rank.split("\\|")) {
+				String[] rankDet = ranki.split("\\s*:\\s*");
+				rankMap.put(Integer.valueOf(rankDet[1]), rankDet[0]);
+			}
+		}
+
+		Map<String, Object> matchMap = new HashMap<>();
 
 		Row headersRow = sheet.getRow(0);
 		List<String> headers = new ArrayList<>();
@@ -715,33 +897,154 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			headers.add(header.getStringCellValue());
 		}
 
-		result.put("headers", headers);
+		result.setHeaders(headers);
 
+		// ---- Pass 1: collect every name that needs parsing, then parse in bulk ----
+		Set<String> namesToParse = new LinkedHashSet<>();
+		for (Row row : sheet) {
+			if (row.getRowNum() == 0) {
+				continue;
+			}
+			Cell cell = row.getCell(index);
+			if (cell == null) {
+				continue;
+			}
+			namesToParse.add(cell.toString());
+
+			if (synonym != -1) {
+				Cell synonymcell = row.getCell(synonym);
+				if (synonymcell != null) {
+					for (String syn : synonymcell.toString().split("\\s*\\|\\s*")) {
+						namesToParse.add(syn);
+					}
+				}
+			}
+
+			for (Integer hierIndex : rankMap.keySet()) {
+				Cell hiercell = row.getCell(hierIndex);
+				if (hiercell != null) {
+					namesToParse.add(hiercell.toString());
+				}
+			}
+		}
+		namesToParse.removeIf(n -> n == null || n.isBlank());
+		Map<String, ParsedName> parsedNames = bulkParseNames(namesToParse);
+
+		// ---- Pass 2: collect every (cell, canonical) pair that needs matching, then
+		// match in bulk ----
+		// Mirrors the four esServicesApi.match(...) call sites in pass 3.
+		Map<String, TaxonMatchQuery> matchQueries = new LinkedHashMap<>();
+		// Rank columns: pass 3 caches by canonical name only (matchMap), using the
+		// cell of the first row where that canonical appears. Track that cell.
+		Map<String, String> hierFirstCell = new HashMap<>();
+		for (Row row : sheet) {
+			if (row.getRowNum() == 0) {
+				continue;
+			}
+			Cell cell = row.getCell(index);
+			if (cell == null) {
+				continue;
+			}
+			String cellText = cell.toString();
+
+			// Synonyms
+			if (synonym != -1) {
+				Cell synonymcell = row.getCell(synonym);
+				if (synonymcell != null) {
+					for (String syn : synonymcell.toString().split("\\s*\\|\\s*")) {
+						addMatchQuery(matchQueries, cellText, canonicalOf(parsedNames, syn));
+					}
+				}
+			}
+
+			// Main name
+			addMatchQuery(matchQueries, cellText, canonicalOf(parsedNames, cellText));
+
+			// Rank columns (first occurrence of each canonical only)
+			for (Integer hierIndex : rankMap.keySet()) {
+				Cell hiercell = row.getCell(hierIndex);
+				if (hiercell != null) {
+					String hierCanonical = canonicalOf(parsedNames, hiercell.toString());
+					if (hierCanonical != null && !hierFirstCell.containsKey(hierCanonical)) {
+						hierFirstCell.put(hierCanonical, cellText);
+						addMatchQuery(matchQueries, cellText, hierCanonical);
+					}
+				}
+			}
+		}
+		Map<String, List<Object>> matchResults = bulkMatchNames(matchQueries);
+
+		// ---- Species ids for every matched taxon (one bulk call) ----
+		Set<Long> matchedTaxonIds = new LinkedHashSet<>();
+		for (List<Object> matchList : matchResults.values()) {
+			for (Object match : matchList) {
+				Object idObj = ((Map<?, ?>) match).get("id");
+				if (idObj instanceof Number) {
+					matchedTaxonIds.add(((Number) idObj).longValue());
+				}
+			}
+		}
+		Map<Long, Long> speciesIds = fetchSpeciesIds(new ArrayList<>(matchedTaxonIds));
+
+		// ---- Pass 3: build the response (unchanged, except parse + match results come
+		// from the bulk maps) ----
 		for (Row row : sheet) {
 			if (row.getRowNum() == 0) {
 				continue;
 			}
 
 			// Read the first column (index 0)
-			Map<Object, Object> rowMap = new HashMap<>();
+			Map<String, Object> rowMap = new HashMap<>();
 			Cell cell = row.getCell(index);
 			String rowValues = "";
 			for (int i = 0; i < headers.size(); i++) {
 				if (row.getCell(i) != null) {
-					rowValues = rowValues + row.getCell(i).toString() + "|";
+					rowValues = rowValues + row.getCell(i).toString() + "#";
 				} else {
-					rowValues = rowValues + "" + "|";
+					rowValues = rowValues + "" + "#";
 				}
 			}
 			if (cell != null) {
 				try {
-					ParsedName parsedName = utilityServiceApi.getNameParsed(cell.toString());
+					if (synonym != -1) {
+						Cell synonymcell = row.getCell(synonym);
+						if (synonymcell != null) {
+							String[] syns = synonymcell.toString().split("\\s*\\|\\s*");
+							for (String syn : syns) {
+								ParsedName parsedName = parsedNames.get(syn);
 
-					if (parsedName.getCanonical() != null) {
+								if (parsedName != null && parsedName.getCanonical() != null) {
+
+									String canonicalName = parsedName.getCanonical().getSimple();
+									List<Object> matches = lookupMatches(matchResults, cell.toString(), canonicalName);
+									List<Object> optMatches = new ArrayList<>();
+									for (Object match : matches) {
+										Long id = ((Integer) ((Map) match).get("id")).longValue();
+										Map<String, Object> optMatch = new LinkedHashMap<>();
+										optMatch.put("name", ((Map) match).get("name"));
+										optMatch.put("rank", ((Map) match).get("rank"));
+										optMatch.put("status", ((Map) match).get("status"));
+										optMatch.put("position", ((Map) match).get("position"));
+										optMatch.put("group_name", ((Map) match).get("group_name"));
+										optMatch.put("hierarchy", ((Map) match).get("hierarchy"));
+										optMatch.put("id", id);
+										optMatch.put("source", cell.toString());
+										optMatch.put("acceptedId", ((Map) match).get("accepted_ids"));
+										optMatches.add(optMatch);
+										optMatch.put("speciesId", speciesIds.get(id));
+									}
+									synonymMap.put(syn + "#" + cell.toString() + "#" + row.getRowNum(), optMatches);
+								}
+
+							}
+						}
+					}
+					ParsedName parsedName = parsedNames.get(cell.toString());
+
+					if (parsedName != null && parsedName.getCanonical() != null) {
 
 						String canonicalName = parsedName.getCanonical().getSimple();
-						List<Object> matches = esServicesApi.match("etd", "er", "name", cell.toString(),
-								"canonical_form", canonicalName);
+						List<Object> matches = lookupMatches(matchResults, cell.toString(), canonicalName);
 						List<Object> optMatches = new ArrayList<>();
 						for (Object match : matches) {
 							Long id = ((Integer) ((Map) match).get("id")).longValue();
@@ -752,12 +1055,217 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 							optMatch.put("position", ((Map) match).get("position"));
 							optMatch.put("group_name", ((Map) match).get("group_name"));
 							optMatch.put("hierarchy", ((Map) match).get("hierarchy"));
+							optMatch.put("acceptedId", ((Map) match).get("accepted_ids"));
 							optMatch.put("id", id);
+							if (cname != -1) {
+								Cell cnamecell = row.getCell(cname);
+								if (cnamecell != null) {
+									List<Object> cnames = (List<Object>) ((Map) match).get("common_names");
+									Map<String, Long> cnameMap = new HashMap<>();
+									if (cnames != null) {
+										for (Object nameEntry : cnames) {
+											Map<?, ?> nameMap = (Map<?, ?>) nameEntry;
+
+											Object idObj = nameMap.get("id");
+											Object nameObj = nameMap.get("name");
+											Object langObj = nameMap.get("language_name");
+
+											if (idObj == null || nameObj == null || langObj == null) {
+												logger.warn("Skipping common_names entry with missing field(s): {}",
+														nameMap);
+												continue;
+											}
+
+											Long cnameid = ((Number) idObj).longValue(); // safe for Integer or Long
+											String commonName = nameObj.toString().trim();
+											String lang = langObj.toString().trim();
+											cnameMap.put(commonName + "#" + lang, cnameid);
+										}
+									}
+
+									// Format: "Lang1: cn1, cn2, cn3 | Lang2: cn1"
+									String[] langGroups = cnamecell.toString().split("\\s*\\|\\s*");
+									for (String langGroup : langGroups) {
+										if (langGroup.trim().isEmpty()) {
+											continue; // skip empty segments (e.g. trailing '|')
+										}
+
+										String[] cnamedet = langGroup.split("\\s*:\\s*", 2); // limit=2 in case a name
+																								// contains ':'
+										if (cnamedet.length < 2) {
+											logger.warn("Skipping malformed common name entry '{}' in cell for row {}",
+													langGroup, row.getRowNum());
+											continue;
+										}
+
+										String lang = cnamedet[0].trim();
+										String[] namesForLang = cnamedet[1].split("\\s*,\\s*");
+
+										for (String rawName : namesForLang) {
+											String name = rawName.trim();
+											if (name.isEmpty()) {
+												continue; // skip "cn1, , cn2" or trailing ','
+											}
+
+											Map<String, Object> cnameMatch = new HashMap<>();
+											String lookupKey = name + "#" + lang;
+											if (cnameMap.containsKey(lookupKey)) {
+												cnameMatch.put("name", name);
+												cnameMatch.put("lang", lang);
+												cnameMatch.put("source", cell.toString());
+												cnameMatch.put("id", cnameMap.get(lookupKey));
+											}
+											commonNameMap.put(
+													name + "#" + cell.toString() + "#" + lang + "#" + row.getRowNum(),
+													cnameMatch);
+										}
+									}
+								}
+							}
 							optMatches.add(optMatch);
+							optMatch.put("speciesId", speciesIds.get(id));
 						}
 						rowMap.put(rowValues, optMatches);
 						values.add(rowMap);
+						for (Integer hierIndex : rankMap.keySet()) {
+							Cell hiercell = row.getCell(hierIndex);
+							if (hiercell != null) {
+								ParsedName parsedHierName = parsedNames.get(hiercell.toString());
+								if (parsedHierName != null && parsedHierName.getCanonical() != null) {
+									canonicalName = parsedHierName.getCanonical().getSimple();
+									if (!matchMap.containsKey(canonicalName)) {
+										matches = lookupMatches(matchResults,
+												hierFirstCell.getOrDefault(canonicalName, cell.toString()),
+												canonicalName);
+										optMatches = new ArrayList<>();
+										for (Object match : matches) {
+											Long id = ((Integer) ((Map) match).get("id")).longValue();
+											Map<String, Object> optMatch = new LinkedHashMap<>();
+											optMatch.put("name", ((Map) match).get("name"));
+											optMatch.put("rank", ((Map) match).get("rank"));
+											optMatch.put("status", ((Map) match).get("status"));
+											optMatch.put("position", ((Map) match).get("position"));
+											optMatch.put("group_name", ((Map) match).get("group_name"));
+											optMatch.put("hierarchy", ((Map) match).get("hierarchy"));
+											optMatch.put("id", id);
+											optMatch.put("source", cell.toString());
+											optMatch.put("acceptedId", ((Map) match).get("accepted_ids"));
+											optMatches.add(optMatch);
+											optMatch.put("speciesId", speciesIds.get(id));
+										}
+										hierMap.put(hiercell.toString() + "#" + cell.toString() + "#"
+												+ rankMap.get(hierIndex) + "#" + row.getRowNum(), optMatches);
+										matchMap.put(canonicalName, optMatches);
+									} else {
+										hierMap.put(
+												hiercell.toString() + "#" + cell.toString() + "#"
+														+ rankMap.get(hierIndex) + "#" + row.getRowNum(),
+												matchMap.get(canonicalName));
+									}
+								}
+							}
+						}
+						if (optMatches.isEmpty()) {
+							if (cname != -1) {
+								Cell cnamecell = row.getCell(cname);
+								if (cnamecell != null) {
+									// Format: "Lang1: cn1, cn2, cn3 | Lang2: cn1"
+									String[] langGroups = cnamecell.toString().split("\\s*\\|\\s*");
+									for (String langGroup : langGroups) {
+										if (langGroup.trim().isEmpty()) {
+											continue; // skip empty segments (e.g. trailing '|')
+										}
+
+										String[] cnamedet = langGroup.split("\\s*:\\s*", 2); // limit=2 in case a name
+																								// contains ':'
+										if (cnamedet.length < 2) {
+											logger.warn("Skipping malformed common name entry '{}' in cell for row {}",
+													langGroup, row.getRowNum());
+											continue;
+										}
+
+										String lang = cnamedet[0].trim();
+										String[] namesForLang = cnamedet[1].split("\\s*,\\s*");
+
+										for (String rawName : namesForLang) {
+											String name = rawName.trim();
+											if (name.isEmpty()) {
+												continue; // skip "cn1, , cn2" or trailing ','
+											}
+
+											Map<String, Object> cnameMatch = new HashMap<>();
+											commonNameMap.put(
+													name + "#" + cell.toString() + "#" + lang + "#" + row.getRowNum(),
+													cnameMatch);
+										}
+									}
+								}
+							}
+
+						}
 					} else {
+						if (cname != -1) {
+							Cell cnamecell = row.getCell(cname);
+							if (cnamecell != null) {
+								String[] commonNames = cnamecell.toString().split("\\s*\\|\\s*");
+								for (String commonName : commonNames) {
+									if (commonName.trim().isEmpty()) {
+										continue; // skip empty segments (e.g. trailing ';')
+									}
+									String[] cnamedet = commonName.split("\\s*:\\s*", 2); // limit=2 in case name
+																							// itself contains ':'
+									if (cnamedet.length < 2) {
+										logger.warn("Skipping malformed common name entry '{}' in cell for row {}",
+												commonName, row.getRowNum());
+										continue;
+									}
+									String lang = cnamedet[0].trim();
+									String name = cnamedet[1].trim();
+
+									Map<String, Object> cnameMatch = new HashMap<>();
+									commonNameMap.put(name + "#" + cell.toString() + "#" + lang + "#" + row.getRowNum(),
+											cnameMatch);
+								}
+							}
+						}
+						for (Integer hierIndex : rankMap.keySet()) {
+							Cell hiercell = row.getCell(hierIndex);
+							if (hiercell != null) {
+								ParsedName parsedHierName = parsedNames.get(hiercell.toString());
+								if (parsedHierName != null && parsedHierName.getCanonical() != null) {
+									String canonicalName = parsedHierName.getCanonical().getSimple();
+									if (!matchMap.containsKey(canonicalName)) {
+										List<Object> matches = lookupMatches(matchResults,
+												hierFirstCell.getOrDefault(canonicalName, cell.toString()),
+												canonicalName);
+										List<Object> optMatches = new ArrayList<>();
+										for (Object match : matches) {
+											Long id = ((Integer) ((Map) match).get("id")).longValue();
+											Map<String, Object> optMatch = new LinkedHashMap<>();
+											optMatch.put("name", ((Map) match).get("name"));
+											optMatch.put("rank", ((Map) match).get("rank"));
+											optMatch.put("status", ((Map) match).get("status"));
+											optMatch.put("position", ((Map) match).get("position"));
+											optMatch.put("group_name", ((Map) match).get("group_name"));
+											optMatch.put("hierarchy", ((Map) match).get("hierarchy"));
+											optMatch.put("id", id);
+											optMatch.put("source", cell.toString());
+											optMatch.put("acceptedId", ((Map) match).get("accepted_ids"));
+											optMatches.add(optMatch);
+											optMatch.put("speciesId", speciesIds.get(id));
+										}
+										hierMap.put(hiercell.toString() + "#" + cell.toString() + "#"
+												+ rankMap.get(hierIndex) + "#" + row.getRowNum(), optMatches);
+										matchMap.put(canonicalName, optMatches);
+									} else {
+										hierMap.put(
+												hiercell.toString() + "#" + cell.toString() + "#"
+														+ rankMap.get(hierIndex) + "#" + row.getRowNum(),
+												matchMap.get(canonicalName));
+									}
+								}
+							}
+						}
 						rowMap.put(rowValues, new ArrayList<>());
 						values.add(rowMap);
 					}
@@ -766,12 +1274,15 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				}
 			}
 		}
-		result.put("data", values);
+		result.setData(values);
+		result.setSynonym(synonymMap);
+		result.setCname(commonNameMap);
+		result.setHierarchy(hierMap);
 		workbook.close();
 		inputStream.close();
 		return result;
 	}
-
+	
 	@Override
 	public TaxonomicNames findSynonymCommonName(Long taxonId) {
 
@@ -924,7 +1435,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				taxonomyData.setDeleteRecoIds(List.of(synonymId));
 			}
 			taxonomyData.setTimestamp(timestamp);
-			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, false, true);
+			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, false, true);
 
 			String desc = "Deleted synonym : " + synonym.getName();
 
@@ -1056,7 +1567,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		taxonomyData.setOldName(oldName);
 		taxonomyData.setTimestamp(timestamp);
 
-		taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true);
+		taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true, true);
 		return getTaxonomyDetails(taxonomyDefinition.getId());
 
 	}
@@ -1334,7 +1845,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				breadCrumbs.add(breadCrumb);
 			}
 			taxonomyData.setBreadCrumbs(breadCrumbs);
-			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, false);
+			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true, false);
 
 			break;
 		// status is changing from accepted to synonym
@@ -1398,7 +1909,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				breadCrumbs.add(breadCrumb);
 			}
 			taxonomyData.setAcceptedBreadCrumbs(breadCrumbs);
-			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, false);
+			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true, false);
 
 			break;
 
@@ -1543,7 +2054,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				breadCrumbs.add(breadCrumb);
 			}
 			taxonomyData.setAcceptedBreadCrumbs(breadCrumbs);
-			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, false);
+			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true, false);
 
 		} catch (
 
@@ -1633,14 +2144,508 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return findById(prevTaxonId);
 	}
 
+	// Given Names sheet columns (0-based) read by position. Keep in step with the export
+	// in biodiv-ui name-matching/index.tsx: ScientificName 0, TaxonConceptId 1,
+	// GroupName 2, SpeciesId 3, MatchedName 4, MatchedStatus 5, MatchedPosition 6,
+	// MatchedHierarchy 7, MatchedRank 8, MatchedAcceptedId 9, MatchedAcceptedName 10,
+	// TargetStatus 11, TargetPosition 12, TargetRank 13, TargetAcceptedId 14, NameAction 15.
+	private static final int GIVEN_TARGET_STATUS_COL = 11;
+	private static final int GIVEN_TARGET_POSITION_COL = 12;
+	private static final int GIVEN_TARGET_RANK_COL = 13;
+	private static final int GIVEN_TARGET_ACCEPTED_ID_COL = 14;
+	private static final int GIVEN_NAME_ACTION_COL = 15;
+
+	/** Cell as trimmed text (numbers without ".0"), or null when missing/blank. */
+	private static String cellText(Cell cell) {
+		if (cell == null) {
+			return null;
+		}
+		String value = cell.getCellType() == CellType.NUMERIC
+				? NumberToTextConverter.toText(cell.getNumericCellValue())
+				: cell.toString();
+		value = value.trim();
+		return value.isEmpty() ? null : value;
+	}
+
+	/**
+	 * True when two cells hold the same value. Compares the text, not the Cell
+	 * objects ("!=" on two cells is always true). Numbers are compared as
+	 * numbers ("123" equals "123.0"); text is compared ignoring case.
+	 */
+	private static boolean sameCellValue(Cell a, Cell b) {
+		String x = normalizedCellText(a);
+		String y = normalizedCellText(b);
+		return x == null ? y == null : x.equals(y);
+	}
+
+	private static String normalizedCellText(Cell cell) {
+		String value = cellText(cell);
+		if (value == null || "null".equalsIgnoreCase(value)) {
+			return null;
+		}
+		try {
+			return NumberToTextConverter.toText(Double.parseDouble(value));
+		} catch (NumberFormatException e) {
+			return value.toUpperCase();
+		}
+	}
+
+	/**
+	 * Copies the name source ID / via datasource / match ID / match database name
+	 * from a Given Names row. {@code cols} holds the 0-based column of each, in that
+	 * order; a null column was not mapped and leaves that value empty.
+	 */
+	private static void setTargetSource(BatchUpload assign, Row row, Integer[] cols) {
+		assign.setTargetNameSourceId(cols[0] != null ? cellText(row.getCell(cols[0])) : null);
+		assign.setTargetViaDatasource(cols[1] != null ? cellText(row.getCell(cols[1])) : null);
+		assign.setTargetMatchId(cols[2] != null ? cellText(row.getCell(cols[2])) : null);
+		assign.setTargetMatchDatabaseName(cols[3] != null ? cellText(row.getCell(cols[3])) : null);
+	}
+
+	/** True when any of the name source / match values was filled in for this row. */
+	private static boolean hasTargetSource(BatchUpload assign) {
+		return assign.getTargetNameSourceId() != null || assign.getTargetViaDatasource() != null
+				|| assign.getTargetMatchId() != null || assign.getTargetMatchDatabaseName() != null;
+	}
+
+	@Override
+	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart) throws IOException {
+		return assignUpload(request, filePart, null, null, null, null);
+	}
+
+	@Override
+	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart,
+			Integer nameSourceIdCol, Integer viaDatasourceCol, Integer matchIdCol, Integer matchDatabaseNameCol)
+			throws IOException {
+		// Columns chosen in the batch upload column mapping (optional; null = not mapped)
+		Integer[] targetSourceCols = { nameSourceIdCol, viaDatasourceCol, matchIdCol, matchDatabaseNameCol };
+		InputStream inputStream = filePart.getValueAs(InputStream.class);
+		Workbook workbook = new XSSFWorkbook(inputStream);
+		List<BatchUpload> result = new ArrayList<>();
+		Map<Integer, List<String>> synonymMap = new HashMap<>();
+		Map<Integer, List<String>> cnameMap = new HashMap<>();
+		Map<Integer, Map<String, String>> hierMap = new HashMap<>();
+		Map<Integer, List<String>> positionMap = new HashMap<>();
+		Sheet sheet = workbook.getSheetAt(0);
+		List<Rank> ranks = rankService.getAllRank(request);
+		if (1 < workbook.getNumberOfSheets()) {
+			Sheet synonyms = workbook.getSheetAt(1);
+			for (Row syn : synonyms) {
+				if (syn.getRowNum() == 0)
+					continue;
+				Cell nameCell = syn.getCell(0);
+				Cell indexCell = syn.getCell(2);
+
+				if (nameCell != null && indexCell != null) {
+					String name = nameCell.getStringCellValue();
+					int index = Integer.valueOf(indexCell.toString());
+
+					Cell positionCell = syn.getCell(9);
+
+					// name|TaxonConceptId|Status|Position|Rank|AcceptedId
+
+					synonymMap.computeIfAbsent(index, k -> new ArrayList<>()).add(name + "|"
+							+ (String.valueOf(syn.getCell(3)).equals("CREATE") ? String.valueOf(syn.getCell(3))
+									: NumberToTextConverter.toText(syn.getCell(3).getNumericCellValue()))
+							+ "|" + (String.valueOf(syn.getCell(6)).equals("SYNONYM") ? "" : "#")
+							+ String.valueOf(syn.getCell(6)) + "|" + String.valueOf(syn.getCell(7))
+							+ (positionCell != null && !String.valueOf(positionCell).equals("")
+									&& positionCell != syn.getCell(7) ? "#" + String.valueOf(positionCell) : "")
+							+ "|" + String.valueOf(syn.getCell(10)).toLowerCase() + "|"
+							+ String.valueOf(syn.getCell(11)));
+				}
+			}
+		}
+
+		if (2 < workbook.getNumberOfSheets()) {
+			Sheet cnames = workbook.getSheetAt(2);
+			for (Row cn : cnames) {
+				if (cn.getRowNum() == 0)
+					continue;
+				Cell nameCell = cn.getCell(0);
+				Cell indexCell = cn.getCell(2);
+
+				if (nameCell != null && indexCell != null) {
+					String name = nameCell.getStringCellValue();
+					int index = Integer.valueOf(indexCell.toString());
+
+					// name|CommonnameId|Language|Preffered
+
+					cnameMap.computeIfAbsent(index, k -> new ArrayList<>())
+							.add(name + "|" + String.valueOf(cn.getCell(3)) + "|" + String.valueOf(cn.getCell(4))
+									+ (cn.getCell(5) != null && !String.valueOf(cn.getCell(5)).equals("")
+											? "|" + String.valueOf(cn.getCell(5))
+											: ""));
+				}
+			}
+		}
+
+		if (3 < workbook.getNumberOfSheets()) {
+			Sheet hier = workbook.getSheetAt(3);
+
+			for (Row h : hier) {
+				if (h.getRowNum() == 0)
+					continue;
+
+				Cell parentCell = h.getCell(2);
+				Cell indexCell = h.getCell(1);
+
+				Cell hPositionCell = h.getCell(8);
+				Cell targetPositionCell = h.getCell(10);
+
+				String hPosition = hPositionCell == null ? null : hPositionCell.toString().trim();
+				String targetPosition = targetPositionCell == null ? null : targetPositionCell.toString().trim();
+
+				if (indexCell != null && parentCell != null) {
+					int index = Integer.valueOf(indexCell.toString());
+					Cell taxonIdCell = workbook.getSheetAt(0).getRow(index).getCell(1);
+
+					String value = String.valueOf(h.getCell(9));
+					Cell statusCell = workbook.getSheetAt(0).getRow(index).getCell(GIVEN_TARGET_STATUS_COL);
+					Cell matchedStatusCell = workbook.getSheetAt(0).getRow(index).getCell(5);
+
+					Cell positionCell = workbook.getSheetAt(0).getRow(index).getCell(GIVEN_TARGET_POSITION_COL);
+					Cell matchedPositionCell = workbook.getSheetAt(0).getRow(index).getCell(6);
+					if (positionCell != null && positionCell != matchedPositionCell) {
+						matchedPositionCell = positionCell;
+					}
+
+					// Rank and hierarchy
+
+					if (String.valueOf(taxonIdCell) == null) {
+
+						hierMap.computeIfAbsent(index, k -> new HashMap<>()).put(
+								String.valueOf(h.getCell(2)).toLowerCase(),
+								value != "null" ? value : "#" + String.valueOf(h.getCell(3)));
+					} else if (statusCell != null && statusCell != matchedStatusCell
+							&& String.valueOf(statusCell).equals("ACCEPTED")) {
+						hierMap.computeIfAbsent(index, k -> new HashMap<>()).put(
+								String.valueOf(h.getCell(2)).toLowerCase(),
+								value != "null" ? value : "#" + String.valueOf(h.getCell(3)));
+					}
+
+					// Position change on a taxon in this row's hierarchy: "Name|id|OLD#NEW".
+					// Only for taxa that already exist: an unmatched rank has TaxonConceptId
+					// "CREATE" (or blank) and gets its position from the given name when created.
+					// The id is read with cellText so number and text cells both work.
+					String hTaxonId = cellText(h.getCell(4));
+					if (targetPosition != null && !targetPosition.isEmpty()
+							&& !targetPosition.equalsIgnoreCase(hPosition) && hTaxonId != null
+							&& !"CREATE".equalsIgnoreCase(hTaxonId)) {
+						positionMap.computeIfAbsent(index, k -> new ArrayList<>())
+								.add(String.valueOf(h.getCell(3)) + "|" + hTaxonId + "|" + hPosition + "#"
+										+ targetPosition);
+					}
+				}
+			}
+		}
+
+		List<String> updateHier = new ArrayList<>();
+		for (Row row : sheet) {
+			if (row.getRowNum() == 0) {
+				continue;
+			}
+			Cell cell = row.getCell(0);
+			if (cell != null) {
+				Cell taxonCell = row.getCell(1);
+				Cell actionCell = row.getCell(GIVEN_NAME_ACTION_COL);
+				if (taxonCell != null && !String.valueOf(actionCell).equals("create")) {
+					// Update given name
+					BatchUpload assign = new BatchUpload();
+					assign.setScientificName(String.valueOf(cell));
+					assign.setTaxonId(String.valueOf(taxonCell));
+					Boolean update = false;
+					Boolean validate = true;
+					Cell statusCell = row.getCell(GIVEN_TARGET_STATUS_COL);
+					Cell matchedStatusCell = row.getCell(5);
+					Cell acceptedCell = row.getCell(GIVEN_TARGET_ACCEPTED_ID_COL);
+					Cell positionCell = row.getCell(GIVEN_TARGET_POSITION_COL);
+					Cell matchedPositionCell = row.getCell(6);
+					Cell rankCell = row.getCell(8);
+					String position = "";
+					if (positionCell != null && !String.valueOf(positionCell).equals("")
+							&& !sameCellValue(positionCell, matchedPositionCell)) {
+						assign.setPosition(String.valueOf(matchedPositionCell) + "#" + String.valueOf(positionCell));
+						position = String.valueOf(positionCell);
+						update = true;
+					} else {
+						position = String.valueOf(matchedPositionCell);
+						assign.setPosition(String.valueOf(matchedPositionCell));
+					}
+					if (statusCell != null && !String.valueOf(statusCell).equals("")
+							&& !sameCellValue(statusCell, matchedStatusCell)) {
+						if (String.valueOf(statusCell).equals("SYNONYM")) {
+							if (acceptedCell != null) {
+								assign.setStatus(String.valueOf(matchedStatusCell) + "#" + String.valueOf(statusCell)
+										+ "#" + String.valueOf(acceptedCell));
+							} else {
+								assign.setStatus(String.valueOf(matchedStatusCell) + "#" + String.valueOf(statusCell));
+								assign.setError("Cannot change from accepted to synonym without accepted Id");
+								validate = false;
+							}
+						} else if (position.equals("CLEAN")) {
+							Map<String, String> uh = new HashMap<>();
+							assign.setStatus(String.valueOf(matchedStatusCell) + "#" + String.valueOf(statusCell));
+							validate = false;
+							String hierarchy = "";
+							for (Rank rank : ranks.reversed()) {
+								if (rankCell.toString().toLowerCase().equals(rank.getName())) {
+									hierarchy = hierarchy + ";" + rank.getName() + ":" + row.getCell(4) + "#"
+											+ NumberToTextConverter.toText(taxonCell.getNumericCellValue());
+									break;
+								}
+								if (hierMap.containsKey(row.getRowNum())) {
+									if (hierMap.get(row.getRowNum()).containsKey(rank.getName())) {
+										String stored = hierMap.get(row.getRowNum()).get(rank.getName()).replace("|",
+												";");
+										if (!hierMap.get(row.getRowNum()).get(rank.getName()).startsWith("#")) {
+											if (hierarchy.isEmpty()) {
+												hierarchy = hierarchy + hierMap.get(row.getRowNum()).get(rank.getName())
+														.replace("|", ";");
+											} else {
+												String[] names = hierMap.get(row.getRowNum()).get(rank.getName())
+														.split("\\|");
+												hierarchy = hierarchy + ";" + names[names.length - 1];
+												String id = names[names.length - 1].split(":")[1].split("#")[1];
+
+												if (!hierarchy.equals(stored) || updateHier.contains(id)) {
+													updateHier.add(id);
+													uh.put(id, hierarchy);
+												}
+											}
+											validate = true;
+										} else {
+											hierarchy = hierarchy + ";" + rank.getName() + ":"
+													+ hierMap.get(row.getRowNum()).get(rank.getName()).substring(1)
+													+ "#";
+										}
+									} else if (validate == true && rank.getIsRequired()) {
+										hierarchy = "";
+										System.out.println("Missing hierarchy " + rank.getName());
+										assign.setError("Missing hierarchy for " + rank.getName());
+										validate = false;
+										break;
+									}
+								}
+							}
+							if (!validate) {
+								// assign.setError("Provide complete hierarchy for clean list");
+							} else if (!uh.isEmpty()) {
+								assign.setUpdateHier(uh);
+							}
+
+							if (validate) {
+								assign.setHierarchy(hierarchy);
+							}
+						} else {
+							validate = false;
+							List<String> create = new ArrayList<>();
+							String hierarchy = "";
+							for (Rank rank : ranks) {
+								if (rankCell.toString().toLowerCase().equals(rank.getName())) {
+									validate = true;
+								} else if (validate == true && rank.getIsRequired() == true) {
+									if (hierMap.containsKey(row.getRowNum())) {
+										if (hierMap.get(row.getRowNum()).containsKey(rank.getName())) {
+											if (!hierMap.get(row.getRowNum()).get(rank.getName()).startsWith("#")) {
+												hierarchy = hierarchy + hierMap.get(row.getRowNum()).get(rank.getName())
+														.replace("|", ";");
+												break;
+											} else {
+												create.add(rank.getName() + ":"
+														+ hierMap.get(row.getRowNum()).get(rank.getName()).substring(1)
+														+ "#");
+											}
+										} else {
+											assign.setError("Cannot change to accepted without " + rank.getName());
+											validate = false;
+											break;
+										}
+									} else {
+										assign.setError("Cannot change to accepted without " + rank.getName());
+										validate = false;
+										break;
+									}
+								}
+							}
+							for (String c : create.reversed()) {
+								hierarchy = hierarchy + ";" + c;
+							}
+							String hierarchylast = ";" + rankCell.toString().toLowerCase() + ":" + row.getCell(4) + "#"
+									+ NumberToTextConverter.toText(taxonCell.getNumericCellValue());
+							assign.setHierarchy(hierarchy + hierarchylast);
+							assign.setStatus(String.valueOf(matchedStatusCell) + "#" + String.valueOf(statusCell));
+						}
+						update = true;
+					} else {
+						assign.setStatus(String.valueOf(matchedStatusCell));
+					}
+					Cell matchedAcceptedId = row.getCell(9);
+					if (matchedAcceptedId != null && acceptedCell != null && !String.valueOf(acceptedCell).equals("")
+							&& !sameCellValue(acceptedCell, matchedAcceptedId)) {
+						assign.setAcceptedId(String.valueOf(matchedAcceptedId) + "#"
+								+ NumberToTextConverter.toText(acceptedCell.getNumericCellValue()));
+						update = true;
+					} else if (matchedAcceptedId != null) {
+						assign.setAcceptedId(String.valueOf(matchedAcceptedId));
+					}
+					Cell sourceCell = row.getCell(4);
+					if ((sourceCell != null && !String.valueOf(sourceCell).equals(""))
+							&& !String.valueOf(sourceCell).trim().equals(String.valueOf(cell).trim())
+							&& String.valueOf(actionCell).equals("update")) {
+						assign.setScientificName(String.valueOf(sourceCell)
+								+ (String.valueOf(cell).equals("") ? "" : "#" + String.valueOf(cell)));
+						update = true;
+					}
+					if (assign.getHierarchy() == null) {
+						assign.setHierarchy(String.valueOf(row.getCell(7)).replace("|", ";"));
+					}
+					// Name source ID / via datasource / match ID / match database name from the
+					// mapped columns: any filled-in value is saved, so the row is an update
+					setTargetSource(assign, row, targetSourceCols);
+					if (hasTargetSource(assign)) {
+						update = true;
+					}
+					if (!validate) {
+						assign.setAction("ERROR");
+					} else {
+						if (update) {
+							assign.setAction("UPDATE");
+						} else {
+							assign.setAction("NOOP");
+						}
+					}
+					assign.setSpeciesId(row.getCell(3) != null ? String.valueOf(row.getCell(3)) : null);
+					assign.setSynonyms(synonymMap.get(row.getRowNum()));
+					assign.setCommonNames(cnameMap.get(row.getRowNum()));
+					if (positionMap.containsKey(row.getRowNum())) {
+						assign.setPositionHier(positionMap.get(row.getRowNum()));
+					}
+					result.add(assign);
+				} else {
+					// Create
+					BatchUpload assign = new BatchUpload();
+					assign.setScientificName(String.valueOf(cell));
+					// assign.setTaxonId(String.valueOf(taxonCell));
+					assign.setStatus(String.valueOf(row.getCell(GIVEN_TARGET_STATUS_COL)));
+					assign.setPosition(String.valueOf(row.getCell(GIVEN_TARGET_POSITION_COL)));
+					assign.setHierarchy(String.valueOf(row.getCell(7)).replace("|", ";"));
+					Cell rankCell = row.getCell(GIVEN_TARGET_RANK_COL);
+					if (rankCell == null) {
+						assign.setAction("ERROR");
+						assign.setError("Cannot create without rank.");
+					} else if (String.valueOf(row.getCell(GIVEN_TARGET_STATUS_COL)).equals("SYNONYM")) {
+						Cell acceptedId = row.getCell(GIVEN_TARGET_ACCEPTED_ID_COL);
+						if (acceptedId == null) {
+							assign.setAction("ERROR");
+							assign.setError("Cannot create without acceptedId");
+						} else {
+							assign.setAcceptedId(String.valueOf(acceptedId));
+							assign.setAction("CREATE");
+							assign.setRank(String.valueOf(rankCell).toLowerCase());
+						}
+					} else if (String.valueOf(row.getCell(GIVEN_TARGET_STATUS_COL)).equals("ACCEPTED")) {
+						Boolean validate = false;
+						List<String> create = new ArrayList<>();
+						String hierarchy = "";
+						for (Rank rank : ranks) {
+							if (rankCell.toString().toLowerCase().equals(rank.getName())) {
+								validate = true;
+							} else if (validate == true && rank.getIsRequired() == true) {
+								if (hierMap.containsKey(row.getRowNum())) {
+									if (hierMap.get(row.getRowNum()).containsKey(rank.getName())) {
+										if (!hierMap.get(row.getRowNum()).get(rank.getName()).startsWith("#")) {
+											hierarchy = hierarchy + hierMap.get(row.getRowNum()).get(rank.getName())
+													.replace("|", ";");
+											break;
+										} else {
+											create.add(rank.getName() + ":"
+													+ hierMap.get(row.getRowNum()).get(rank.getName()).substring(1)
+													+ "#");
+										}
+									} else {
+										assign.setError("Hierarchy for " + rank.getName() + " is not present");
+										validate = false;
+										break;
+									}
+								} else {
+									assign.setError("Hierarchy for " + rank.getName() + " is not present");
+									validate = false;
+									break;
+								}
+							}
+						}
+						for (String c : create.reversed()) {
+							hierarchy = hierarchy + ";" + c;
+						}
+						String hierarchylast = ";" + rankCell.toString().toLowerCase() + ":" + String.valueOf(cell)
+								+ "#";
+						assign.setHierarchy(hierarchy + hierarchylast);
+						assign.setAction(validate ? "CREATE" : "ERROR");
+					}
+					assign.setSynonyms(synonymMap.get(row.getRowNum()));
+					assign.setCommonNames(cnameMap.get(row.getRowNum()));
+					if (positionMap.containsKey(row.getRowNum())) {
+						assign.setPositionHier(positionMap.get(row.getRowNum()));
+					}
+					setTargetSource(assign, row, targetSourceCols);
+					result.add(assign);
+				}
+			}
+		}
+
+		workbook.close();
+		inputStream.close();
+		return result;
+	}
+
+	private static final int BATCH_SIZE = 1000;
+
+	@Override
+	public String batchUpload(HttpServletRequest request, List<BatchUpload> confirmRequests) {
+		CommonProfile profile = AuthUtil.getProfileFromRequest(request);
+		Long userId = Long.parseLong(profile.getId());
+
+		TaxonomyBatchUploadThread batchUploadThread = new TaxonomyBatchUploadThread(userId, confirmRequests,
+				taxonomyDao, taxonomyRegistryDao, acceptedSynonymDao, taxonomyCache, taxonomyESUpdate,
+				taxonomyEventProducer, commonNameSerivce, utilityServiceApi, logActivity,
+				request.getHeader(HttpHeaders.AUTHORIZATION));
+		Thread thread = new Thread(batchUploadThread, "taxonomy-batch-upload-" + userId);
+		thread.start();
+
+		return "Batch upload started for " + confirmRequests.size() + " rows";
+	}
+
+	@Override
+	public void csvDownload(HttpServletRequest request, Long taxonId, String rankList, String statusList,
+			String positionList, String url, String authorId) {
+		String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+		userService = headers.addUserHeader(userService, authHeader);
+		activityService = headers.addActivityHeader(activityService, authHeader);
+
+		TaxonomyListCSVThread csvThread = new TaxonomyListCSVThread(this, esServicesApi, objectMapper, userService,
+				activityService, taxonId, rankList, statusList, positionList, url, authorId);
+		Thread thread = new Thread(csvThread);
+		thread.start();
+	}
+
 	@Override
 	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId,
 			String rankListString, String statusListString, String positionListString, Integer limit, Long offsetId,
 			String offsetPath) {
+		return getEsTaxonList(request, taxonId, rankListString, statusListString, positionListString, limit, offsetId,
+				offsetPath, true);
+	}
+
+	@Override
+	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId,
+			String rankListString, String statusListString, String positionListString, Integer limit, Long offsetId,
+			String offsetPath, boolean includeAggregation) {
 		List<TaxonomyListMinimalData> taxonomyListMinimal = new ArrayList<TaxonomyListMinimalData>();
 		List<Rank> ranks = rankService.getAllRank(request);
 		String offset_tree = null;
 		String offsetName = null;
+		Long totalCount = (long) 0;
 		Map<String, Double> rankValueMapping = new HashMap<>();
 		for (Rank rank : ranks) {
 			rankValueMapping.put(rank.getName(), rank.getRankValue());
@@ -1772,7 +2777,77 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			documents = new ArrayList<>();
 			result = esServicesApi.search("extended_taxon_definition", "_doc", null, null, false, null, null,
 					mapSearchQuery);
+			totalCount = result.getTotalDocuments();
+			MapAggregationResponse aggregationResponse = new MapAggregationResponse();
 			documents = result.getDocuments();
+			if (includeAggregation && offsetId == -1) {
+				String omiter = null;
+
+				// filled from three threads at once, so it must be thread-safe: a plain HashMap
+				// could drop a result and leave it null below
+				Map<String, AggregationResponse> mapAggResponse = new ConcurrentHashMap<String, AggregationResponse>();
+
+				int totalLatch = 3;
+				// latch count down
+				CountDownLatch latch = new CountDownLatch(totalLatch);
+
+				executor.submit(() -> {
+					try {
+						AggregationResponse response = esServicesApi.getAggregation("extended_taxon_definition", "_doc",
+								"status.keyword", null, null, mapSearchQuery);
+						mapAggResponse.put("status.keyword", response);
+					} catch (Exception e) {
+						logger.error("Aggregation failed for '{}': {}", "status.keyword", e.getMessage(), e);
+					} finally {
+						latch.countDown();
+					}
+				});
+
+				executor.submit(() -> {
+					try {
+						AggregationResponse response = esServicesApi.getAggregation("extended_taxon_definition", "_doc",
+								"rank.keyword", null, null, mapSearchQuery);
+						mapAggResponse.put("rank.keyword", response);
+					} catch (Exception e) {
+						logger.error("Aggregation failed for '{}': {}", "rank.keyword", e.getMessage(), e);
+					} finally {
+						latch.countDown();
+					}
+				});
+
+				executor.submit(() -> {
+					try {
+						AggregationResponse response = esServicesApi.getAggregation("extended_taxon_definition", "_doc",
+								"position.keyword", null, null, mapSearchQuery);
+						mapAggResponse.put("position.keyword", response);
+					} catch (Exception e) {
+						logger.error("Aggregation failed for '{}': {}", "position.keyword", e.getMessage(), e);
+					} finally {
+						latch.countDown();
+					}
+				});
+
+				try {
+					if (!latch.await(30, TimeUnit.SECONDS)) { // Timeout after 30s
+						logger.warn("Timed out waiting for aggregations");
+						// Handle partial results or fail fast
+					}
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new RuntimeException("Aggregation interrupted", e);
+				}
+
+				// an aggregation that failed or timed out is left out instead of failing the whole list
+				AggregationResponse statusAgg = mapAggResponse.get("status.keyword");
+				AggregationResponse rankAgg = mapAggResponse.get("rank.keyword");
+				AggregationResponse positionAgg = mapAggResponse.get("position.keyword");
+
+				aggregationResponse.setGroupStatus(statusAgg != null ? statusAgg.getGroupAggregation() : null);
+
+				aggregationResponse.setGroupRank(rankAgg != null ? rankAgg.getGroupAggregation() : null);
+
+				aggregationResponse.setGroupPosition(positionAgg != null ? positionAgg.getGroupAggregation() : null);
+			}
 			for (MapDocument document : documents) {
 				try {
 					SimpleDateFormat df = new SimpleDateFormat(simpleFormatForDate);
@@ -1786,16 +2861,18 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				}
 			}
 
+			TaxonomyElasticNameListResponse response = new TaxonomyElasticNameListResponse();
+			response.setCount(totalCount);
+			response.setTaxonomyNameListItems(taxonomyListMinimal);
+			response.setAcceptedPath(null);
+			response.setSynonymId(null);
+			response.setAggregationData(aggregationResponse);
+			return response;
+
 		} catch (com.strandls.esmodule.ApiException e) {
 			logger.error(e.getMessage());
 		}
-
-		TaxonomyElasticNameListResponse result = new TaxonomyElasticNameListResponse();
-		result.setCount(0);
-		result.setTaxonomyNameListItems(taxonomyListMinimal);
-		result.setAcceptedPath(null);
-		result.setSynonymId(null);
-		return result;
+		return new TaxonomyElasticNameListResponse();
 	}
 
 	private MapAndBoolQuery assignBoolAndQuery(String key, List<Object> values, String path) {
@@ -1806,8 +2883,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return andBool;
 
 	}
-
-	private static final int BATCH_SIZE = 1000;
 
 	/** Only for the migration purpose */
 	@Override

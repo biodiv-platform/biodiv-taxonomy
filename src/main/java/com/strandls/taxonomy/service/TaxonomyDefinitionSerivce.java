@@ -2,6 +2,7 @@
 package com.strandls.taxonomy.service;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -17,6 +18,8 @@ import com.strandls.taxonomy.pojo.TaxonomyDefinition;
 import com.strandls.taxonomy.pojo.request.TaxonomyPositionUpdate;
 import com.strandls.taxonomy.pojo.request.TaxonomySave;
 import com.strandls.taxonomy.pojo.request.TaxonomyStatusUpdate;
+import com.strandls.taxonomy.pojo.response.BatchUpload;
+import com.strandls.taxonomy.pojo.response.NameMatching;
 import com.strandls.taxonomy.pojo.response.TaxonomyDefinitionShow;
 import com.strandls.taxonomy.pojo.response.TaxonomyElasticNameListResponse;
 import com.strandls.taxonomy.pojo.response.TaxonomyNameListResponse;
@@ -46,7 +49,7 @@ public interface TaxonomyDefinitionSerivce {
 	public Map<String, Object> uploadFile(HttpServletRequest request, FormDataMultiPart multiPart)
 			throws IOException, ApiException, ExecutionException;
 
-	public Map<String, Object> nameMatching(FormDataBodyPart filePart, Integer index) throws IOException;
+	public NameMatching nameMatching(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname, String rank) throws IOException;
 
 	public TaxonomicNames findSynonymCommonName(Long taxonId);
 
@@ -82,4 +85,26 @@ public interface TaxonomyDefinitionSerivce {
 
 	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId, String rankList,
 			String statusList, String positionList, Integer limit, Long offsetId, String offsetPath);
+
+
+	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId, String rankList,
+			String statusList, String positionList, Integer limit, Long offsetId, String offsetPath,
+			boolean includeAggregation);
+
+	public void csvDownload(HttpServletRequest request, Long taxonId, String rankList, String statusList,
+			String positionList, String url, String authorId);
+
+	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart) throws IOException;
+
+	/**
+	 * Same as {@link #assignUpload(HttpServletRequest, FormDataBodyPart)}, reading
+	 * the name source ID / via datasource / match ID / match database name from the
+	 * given 0-based columns of the Given Names sheet. A null column was not mapped
+	 * and leaves that value empty.
+	 */
+	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart,
+			Integer nameSourceIdCol, Integer viaDatasourceCol, Integer matchIdCol, Integer matchDatabaseNameCol)
+			throws IOException;
+
+	public String batchUpload(HttpServletRequest request, List<BatchUpload> confirmRequests);
 }
