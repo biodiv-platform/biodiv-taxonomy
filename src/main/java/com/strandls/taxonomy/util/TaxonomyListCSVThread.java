@@ -59,8 +59,9 @@ public class TaxonomyListCSVThread implements Runnable {
 	private static final String ES_TYPE = "_doc";
 	private static final int PAGE_SIZE = 1000;
 
-	private static final String[] CSV_HEADERS = { "Taxon ID", "Name", "Canonical Form", "Rank", "Status", "Position",
-			"Species Group", "Accepted IDs", "Accepted Names", "Common Names", "Hierarchy", "Path" };
+	private static final String[] CSV_HEADERS = { "Taxon ID", "Name", "Canonical Form", "Italicised Form", "Rank",
+			"Status", "Position", "Species Group", "Accepted IDs", "Accepted Names", "Common Names", "Hierarchy",
+			"Path" };
 
 	private final TaxonomyDefinitionSerivce taxonomyService;
 	private final EsServicesApi esServicesApi;
@@ -189,12 +190,12 @@ public class TaxonomyListCSVThread implements Runnable {
 			String[] row;
 			if (doc != null) {
 				row = new String[] { str(doc.getId()), str(doc.getName()), str(doc.getCanonical_form()),
-						str(doc.getRank()), str(doc.getStatus()), str(doc.getPosition()), str(doc.getGroup_name()),
+						str(doc.getItalicised_form()), str(doc.getRank()), str(doc.getStatus()), str(doc.getPosition()), str(doc.getGroup_name()),
 						joinLongs(doc.getAccepted_ids()), join(doc.getAccepted_names()),
-						joinNodeNames(doc.getCommon_names(), ", "), joinNodeNames(doc.getHierarchy(), " > "),
+						joinNodeNames(doc.getCommon_names(), "name", ", "), joinNodeNames(doc.getHierarchy(), "taxon_name", " > "),
 						str(doc.getPath()) };
 			} else {
-				row = new String[] { str(item.getId()), str(item.getName()), "", str(item.getRank()),
+				row = new String[] { str(item.getId()), str(item.getName()), "", "", str(item.getRank()),
 						str(item.getStatus()), str(item.getPosition()), "", joinLongs(item.getAcceptedIds()), "", "",
 						"", str(item.getPath()) };
 			}
@@ -261,16 +262,21 @@ public class TaxonomyListCSVThread implements Runnable {
 		return values.stream().filter(v -> v != null).map(String::valueOf).collect(Collectors.joining(", "));
 	}
 
-	/** Takes "name" from each JSON node (hierarchy / common names) */
-	private static String joinNodeNames(List<JsonNode> nodes, String separator) {
+	/**
+	 * Takes one field from each JSON node. Their shape comes from
+	 * extendedTaxonDefinition.sql: hierarchy entries are {taxon_id, taxon_rank,
+	 * taxon_name}, common names are {id, name, language_id, language_name,
+	 * three_letter_code}.
+	 */
+	private static String joinNodeNames(List<JsonNode> nodes, String field, String separator) {
 		if (nodes == null)
 			return "";
 		List<String> names = new ArrayList<>();
 		for (JsonNode node : nodes) {
 			if (node == null || node.isNull())
 				continue;
-			if (node.has("name") && !node.get("name").isNull())
-				names.add(node.get("name").asText());
+			if (node.has(field) && !node.get(field).isNull())
+				names.add(node.get(field).asText());
 			else if (node.isValueNode())
 				names.add(node.asText());
 		}
