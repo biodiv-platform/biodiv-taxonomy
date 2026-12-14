@@ -729,13 +729,8 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return result;
 	}
 
-	/** Max names sent to the bulk name-parser endpoint per request. */
 	private static final int NAME_PARSE_BATCH_SIZE = 1000;
 
-	/**
-	 * Parses all given names via the bulk endpoint, in batches. Names that could
-	 * not be parsed (or whose batch failed) are simply absent from the map.
-	 */
 	private Map<String, ParsedName> bulkParseNames(Collection<String> names) {
 		Map<String, ParsedName> parsedNames = new HashMap<>();
 		List<String> nameList = new ArrayList<>(names);
@@ -764,15 +759,12 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return parsedNames;
 	}
 
-	/** Max match queries sent to the bulk match endpoint per request. */
 	private static final int NAME_MATCH_BATCH_SIZE = 1000;
 
-	/** Key for a (scientificText, canonicalText) pair in the match-result map. */
 	private static String matchKey(String scientificText, String canonicalText) {
 		return scientificText + "\u0000" + canonicalText;
 	}
 
-	/** Simple canonical form from the bulk-parse map, or null if unparsed. */
 	private static String canonicalOf(Map<String, ParsedName> parsedNames, String name) {
 		ParsedName p = parsedNames.get(name);
 		if (p == null || p.getCanonical() == null) {
@@ -782,9 +774,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return (simple == null || simple.isBlank()) ? null : simple;
 	}
 
-	/**
-	 * Adds a (scientificText, canonicalText) pair to the bulk match request, once.
-	 */
 	private static void addMatchQuery(Map<String, TaxonMatchQuery> queries, String scientificText,
 			String canonicalText) {
 		if (canonicalText == null) {
@@ -798,11 +787,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		});
 	}
 
-	/**
-	 * Runs all match queries via the bulk match endpoint, in batches. Returns
-	 * matchKey -> list of matches (same shape as esServicesApi.match). Queries with
-	 * no matches, or whose batch failed, are absent from the map.
-	 */
 	private Map<String, List<Object>> bulkMatchNames(Map<String, TaxonMatchQuery> queries) {
 		Map<String, List<Object>> matchResults = new HashMap<>();
 		List<TaxonMatchQuery> queryList = new ArrayList<>(queries.values());
@@ -811,7 +795,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			List<TaxonMatchQuery> chunk = new ArrayList<>(
 					queryList.subList(start, Math.min(start + NAME_MATCH_BATCH_SIZE, queryList.size())));
 			try {
-				// Endpoint is declared as Object in Swagger; actual body is a list of lists
 				Object raw = esServicesApi.bulkMatch(chunk);
 				if (!(raw instanceof List)) {
 					logger.warn("Bulk match returned unexpected type for batch starting at {}", start);
@@ -835,24 +818,18 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return matchResults;
 	}
 
-	/** Matches for a pair from the bulk results; empty list if none. */
 	private static List<Object> lookupMatches(Map<String, List<Object>> matchResults, String scientificText,
 			String canonicalText) {
 		List<Object> m = matchResults.get(matchKey(scientificText, canonicalText));
 		return m != null ? m : new ArrayList<>();
 	}
 
-	/**
-	 * taxonConceptId -> speciesId for the given taxon ids, via the bulk species-id
-	 * endpoint. Taxa with no species (or a failed call) are absent from the map.
-	 */
 	private Map<Long, Long> fetchSpeciesIds(List<Long> taxonConceptIds) {
 		Map<Long, Long> speciesIds = new HashMap<>();
 		if (taxonConceptIds.isEmpty()) {
 			return speciesIds;
 		}
 		try {
-			// Endpoint is declared as Object in Swagger; JSON keys arrive as strings
 			Object raw = esServicesApi.getBulkSpeciesIds(taxonConceptIds);
 			if (raw instanceof Map) {
 				for (Map.Entry<?, ?> e : ((Map<?, ?>) raw).entrySet()) {
@@ -899,7 +876,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 
 		result.setHeaders(headers);
 
-		// ---- Pass 1: collect every name that needs parsing, then parse in bulk ----
 		Set<String> namesToParse = new LinkedHashSet<>();
 		for (Row row : sheet) {
 			if (row.getRowNum() == 0) {
@@ -930,12 +906,8 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		namesToParse.removeIf(n -> n == null || n.isBlank());
 		Map<String, ParsedName> parsedNames = bulkParseNames(namesToParse);
 
-		// ---- Pass 2: collect every (cell, canonical) pair that needs matching, then
-		// match in bulk ----
-		// Mirrors the four esServicesApi.match(...) call sites in pass 3.
 		Map<String, TaxonMatchQuery> matchQueries = new LinkedHashMap<>();
-		// Rank columns: pass 3 caches by canonical name only (matchMap), using the
-		// cell of the first row where that canonical appears. Track that cell.
+
 		Map<String, String> hierFirstCell = new HashMap<>();
 		for (Row row : sheet) {
 			if (row.getRowNum() == 0) {
@@ -974,7 +946,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		}
 		Map<String, List<Object>> matchResults = bulkMatchNames(matchQueries);
 
-		// ---- Species ids for every matched taxon (one bulk call) ----
+		// Species ids for every matched taxon (one bulk call)
 		Set<Long> matchedTaxonIds = new LinkedHashSet<>();
 		for (List<Object> matchList : matchResults.values()) {
 			for (Object match : matchList) {
@@ -986,14 +958,11 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		}
 		Map<Long, Long> speciesIds = fetchSpeciesIds(new ArrayList<>(matchedTaxonIds));
 
-		// ---- Pass 3: build the response (unchanged, except parse + match results come
-		// from the bulk maps) ----
 		for (Row row : sheet) {
 			if (row.getRowNum() == 0) {
 				continue;
 			}
 
-			// Read the first column (index 0)
 			Map<String, Object> rowMap = new HashMap<>();
 			Cell cell = row.getCell(index);
 			String rowValues = "";
@@ -1076,22 +1045,20 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 												continue;
 											}
 
-											Long cnameid = ((Number) idObj).longValue(); // safe for Integer or Long
+											Long cnameid = ((Number) idObj).longValue();
 											String commonName = nameObj.toString().trim();
 											String lang = langObj.toString().trim();
 											cnameMap.put(commonName + "#" + lang, cnameid);
 										}
 									}
 
-									// Format: "Lang1: cn1, cn2, cn3 | Lang2: cn1"
 									String[] langGroups = cnamecell.toString().split("\\s*\\|\\s*");
 									for (String langGroup : langGroups) {
 										if (langGroup.trim().isEmpty()) {
-											continue; // skip empty segments (e.g. trailing '|')
+											continue;
 										}
 
-										String[] cnamedet = langGroup.split("\\s*:\\s*", 2); // limit=2 in case a name
-																								// contains ':'
+										String[] cnamedet = langGroup.split("\\s*:\\s*", 2);
 										if (cnamedet.length < 2) {
 											logger.warn("Skipping malformed common name entry '{}' in cell for row {}",
 													langGroup, row.getRowNum());
@@ -1104,7 +1071,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 										for (String rawName : namesForLang) {
 											String name = rawName.trim();
 											if (name.isEmpty()) {
-												continue; // skip "cn1, , cn2" or trailing ','
+												continue;
 											}
 
 											Map<String, Object> cnameMatch = new HashMap<>();
@@ -1169,15 +1136,13 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 							if (cname != -1) {
 								Cell cnamecell = row.getCell(cname);
 								if (cnamecell != null) {
-									// Format: "Lang1: cn1, cn2, cn3 | Lang2: cn1"
 									String[] langGroups = cnamecell.toString().split("\\s*\\|\\s*");
 									for (String langGroup : langGroups) {
 										if (langGroup.trim().isEmpty()) {
-											continue; // skip empty segments (e.g. trailing '|')
+											continue;
 										}
 
-										String[] cnamedet = langGroup.split("\\s*:\\s*", 2); // limit=2 in case a name
-																								// contains ':'
+										String[] cnamedet = langGroup.split("\\s*:\\s*", 2);
 										if (cnamedet.length < 2) {
 											logger.warn("Skipping malformed common name entry '{}' in cell for row {}",
 													langGroup, row.getRowNum());
@@ -1190,7 +1155,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 										for (String rawName : namesForLang) {
 											String name = rawName.trim();
 											if (name.isEmpty()) {
-												continue; // skip "cn1, , cn2" or trailing ','
+												continue;
 											}
 
 											Map<String, Object> cnameMatch = new HashMap<>();
@@ -1210,10 +1175,9 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 								String[] commonNames = cnamecell.toString().split("\\s*\\|\\s*");
 								for (String commonName : commonNames) {
 									if (commonName.trim().isEmpty()) {
-										continue; // skip empty segments (e.g. trailing ';')
+										continue;
 									}
-									String[] cnamedet = commonName.split("\\s*:\\s*", 2); // limit=2 in case name
-																							// itself contains ':'
+									String[] cnamedet = commonName.split("\\s*:\\s*", 2);
 									if (cnamedet.length < 2) {
 										logger.warn("Skipping malformed common name entry '{}' in cell for row {}",
 												commonName, row.getRowNum());
@@ -1282,7 +1246,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		inputStream.close();
 		return result;
 	}
-	
+
 	@Override
 	public TaxonomicNames findSynonymCommonName(Long taxonId) {
 
@@ -2144,34 +2108,22 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return findById(prevTaxonId);
 	}
 
-	// Given Names sheet columns (0-based) read by position. Keep in step with the export
-	// in biodiv-ui name-matching/index.tsx: ScientificName 0, TaxonConceptId 1,
-	// GroupName 2, SpeciesId 3, MatchedName 4, MatchedStatus 5, MatchedPosition 6,
-	// MatchedHierarchy 7, MatchedRank 8, MatchedAcceptedId 9, MatchedAcceptedName 10,
-	// TargetStatus 11, TargetPosition 12, TargetRank 13, TargetAcceptedId 14, NameAction 15.
 	private static final int GIVEN_TARGET_STATUS_COL = 11;
 	private static final int GIVEN_TARGET_POSITION_COL = 12;
 	private static final int GIVEN_TARGET_RANK_COL = 13;
 	private static final int GIVEN_TARGET_ACCEPTED_ID_COL = 14;
 	private static final int GIVEN_NAME_ACTION_COL = 15;
 
-	/** Cell as trimmed text (numbers without ".0"), or null when missing/blank. */
 	private static String cellText(Cell cell) {
 		if (cell == null) {
 			return null;
 		}
-		String value = cell.getCellType() == CellType.NUMERIC
-				? NumberToTextConverter.toText(cell.getNumericCellValue())
+		String value = cell.getCellType() == CellType.NUMERIC ? NumberToTextConverter.toText(cell.getNumericCellValue())
 				: cell.toString();
 		value = value.trim();
 		return value.isEmpty() ? null : value;
 	}
 
-	/**
-	 * True when two cells hold the same value. Compares the text, not the Cell
-	 * objects ("!=" on two cells is always true). Numbers are compared as
-	 * numbers ("123" equals "123.0"); text is compared ignoring case.
-	 */
 	private static boolean sameCellValue(Cell a, Cell b) {
 		String x = normalizedCellText(a);
 		String y = normalizedCellText(b);
@@ -2190,11 +2142,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		}
 	}
 
-	/**
-	 * Copies the name source ID / via datasource / match ID / match database name
-	 * from a Given Names row. {@code cols} holds the 0-based column of each, in that
-	 * order; a null column was not mapped and leaves that value empty.
-	 */
 	private static void setTargetSource(BatchUpload assign, Row row, Integer[] cols) {
 		assign.setTargetNameSourceId(cols[0] != null ? cellText(row.getCell(cols[0])) : null);
 		assign.setTargetViaDatasource(cols[1] != null ? cellText(row.getCell(cols[1])) : null);
@@ -2202,7 +2149,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		assign.setTargetMatchDatabaseName(cols[3] != null ? cellText(row.getCell(cols[3])) : null);
 	}
 
-	/** True when any of the name source / match values was filled in for this row. */
 	private static boolean hasTargetSource(BatchUpload assign) {
 		return assign.getTargetNameSourceId() != null || assign.getTargetViaDatasource() != null
 				|| assign.getTargetMatchId() != null || assign.getTargetMatchDatabaseName() != null;
@@ -2217,7 +2163,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart,
 			Integer nameSourceIdCol, Integer viaDatasourceCol, Integer matchIdCol, Integer matchDatabaseNameCol)
 			throws IOException {
-		// Columns chosen in the batch upload column mapping (optional; null = not mapped)
 		Integer[] targetSourceCols = { nameSourceIdCol, viaDatasourceCol, matchIdCol, matchDatabaseNameCol };
 		InputStream inputStream = filePart.getValueAs(InputStream.class);
 		Workbook workbook = new XSSFWorkbook(inputStream);
@@ -2241,8 +2186,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					int index = Integer.valueOf(indexCell.toString());
 
 					Cell positionCell = syn.getCell(9);
-
-					// name|TaxonConceptId|Status|Position|Rank|AcceptedId
 
 					synonymMap.computeIfAbsent(index, k -> new ArrayList<>()).add(name + "|"
 							+ (String.valueOf(syn.getCell(3)).equals("CREATE") ? String.valueOf(syn.getCell(3))
@@ -2268,8 +2211,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				if (nameCell != null && indexCell != null) {
 					String name = nameCell.getStringCellValue();
 					int index = Integer.valueOf(indexCell.toString());
-
-					// name|CommonnameId|Language|Preffered
 
 					cnameMap.computeIfAbsent(index, k -> new ArrayList<>())
 							.add(name + "|" + String.valueOf(cn.getCell(3)) + "|" + String.valueOf(cn.getCell(4))
@@ -2310,8 +2251,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 						matchedPositionCell = positionCell;
 					}
 
-					// Rank and hierarchy
-
 					if (String.valueOf(taxonIdCell) == null) {
 
 						hierMap.computeIfAbsent(index, k -> new HashMap<>()).put(
@@ -2324,17 +2263,12 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 								value != "null" ? value : "#" + String.valueOf(h.getCell(3)));
 					}
 
-					// Position change on a taxon in this row's hierarchy: "Name|id|OLD#NEW".
-					// Only for taxa that already exist: an unmatched rank has TaxonConceptId
-					// "CREATE" (or blank) and gets its position from the given name when created.
-					// The id is read with cellText so number and text cells both work.
 					String hTaxonId = cellText(h.getCell(4));
 					if (targetPosition != null && !targetPosition.isEmpty()
 							&& !targetPosition.equalsIgnoreCase(hPosition) && hTaxonId != null
 							&& !"CREATE".equalsIgnoreCase(hTaxonId)) {
-						positionMap.computeIfAbsent(index, k -> new ArrayList<>())
-								.add(String.valueOf(h.getCell(3)) + "|" + hTaxonId + "|" + hPosition + "#"
-										+ targetPosition);
+						positionMap.computeIfAbsent(index, k -> new ArrayList<>()).add(
+								String.valueOf(h.getCell(3)) + "|" + hTaxonId + "|" + hPosition + "#" + targetPosition);
 					}
 				}
 			}
@@ -2500,8 +2434,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					if (assign.getHierarchy() == null) {
 						assign.setHierarchy(String.valueOf(row.getCell(7)).replace("|", ";"));
 					}
-					// Name source ID / via datasource / match ID / match database name from the
-					// mapped columns: any filled-in value is saved, so the row is an update
 					setTargetSource(assign, row, targetSourceCols);
 					if (hasTargetSource(assign)) {
 						update = true;
@@ -2526,7 +2458,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					// Create
 					BatchUpload assign = new BatchUpload();
 					assign.setScientificName(String.valueOf(cell));
-					// assign.setTaxonId(String.valueOf(taxonCell));
 					assign.setStatus(String.valueOf(row.getCell(GIVEN_TARGET_STATUS_COL)));
 					assign.setPosition(String.valueOf(row.getCell(GIVEN_TARGET_POSITION_COL)));
 					assign.setHierarchy(String.valueOf(row.getCell(7)).replace("|", ";"));
@@ -2783,12 +2714,10 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			if (includeAggregation && offsetId == -1) {
 				String omiter = null;
 
-				// filled from three threads at once, so it must be thread-safe: a plain HashMap
-				// could drop a result and leave it null below
 				Map<String, AggregationResponse> mapAggResponse = new ConcurrentHashMap<String, AggregationResponse>();
 
 				int totalLatch = 3;
-				// latch count down
+
 				CountDownLatch latch = new CountDownLatch(totalLatch);
 
 				executor.submit(() -> {
@@ -2828,16 +2757,14 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				});
 
 				try {
-					if (!latch.await(30, TimeUnit.SECONDS)) { // Timeout after 30s
+					if (!latch.await(30, TimeUnit.SECONDS)) {
 						logger.warn("Timed out waiting for aggregations");
-						// Handle partial results or fail fast
 					}
 				} catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
 					throw new RuntimeException("Aggregation interrupted", e);
 				}
 
-				// an aggregation that failed or timed out is left out instead of failing the whole list
 				AggregationResponse statusAgg = mapAggResponse.get("status.keyword");
 				AggregationResponse rankAgg = mapAggResponse.get("rank.keyword");
 				AggregationResponse positionAgg = mapAggResponse.get("position.keyword");

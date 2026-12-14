@@ -27,7 +27,7 @@ public class NameMatching {
 		this.cname = cname;
 		this.hierarchy = hierarchy;
 	}
-	
+
 	private Integer column;
 
 	public Integer getColumn() {

@@ -543,27 +543,27 @@ public class TaxonomyDefinitionDao extends AbstractDAO<TaxonomyDefinition, Long>
 			session.close();
 		}
 	}
-	
+
 	public Map<String, Long> fetchByListOfNames(List<String> languageNames) {
-	    String qry = "SELECT id, name FROM public.language WHERE name IN (:languageNames)";
-	    Session session = sessionFactory.openSession();
-	    Map<String, Long> result = new HashMap<>();
-	    try {
-	        NativeQuery<Object[]> query = session.createNativeQuery(qry, Object[].class);
-	        query.setParameterList("languageNames", languageNames);
-	        List<Object[]> rows = query.getResultList();
+		String qry = "SELECT id, name FROM public.language WHERE name IN (:languageNames)";
+		Session session = sessionFactory.openSession();
+		Map<String, Long> result = new HashMap<>();
+		try {
+			NativeQuery<Object[]> query = session.createNativeQuery(qry, Object[].class);
+			query.setParameterList("languageNames", languageNames);
+			List<Object[]> rows = query.getResultList();
 
-	        for (Object[] row : rows) {
-	            Long id = ((Number) row[0]).longValue();
-	            String name = (String) row[1];
-	            result.put(name, id);
-	        }
+			for (Object[] row : rows) {
+				Long id = ((Number) row[0]).longValue();
+				String name = (String) row[1];
+				result.put(name, id);
+			}
 
-	    } catch (Exception e) {
-	        logger.error(e.getMessage());
-	    } finally {
-	        session.close();
-	    }
-	    return result;
+		} catch (Exception e) {
+			logger.error(e.getMessage());
+		} finally {
+			session.close();
+		}
+		return result;
 	}
 }

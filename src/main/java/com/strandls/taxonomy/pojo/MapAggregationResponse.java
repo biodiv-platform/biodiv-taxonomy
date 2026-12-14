@@ -15,7 +15,7 @@ public class MapAggregationResponse {
 	public void setGroupStatus(Map<String, Long> groupStatus) {
 		this.groupStatus = groupStatus;
 	}
-	
+
 	public Map<String, Long> getGroupPosition() {
 		return groupPosition;
 	}

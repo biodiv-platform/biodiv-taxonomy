@@ -42,13 +42,6 @@ import com.strandls.user.ApiException;
 import com.strandls.user.controller.UserServiceApi;
 import com.strandls.user.pojo.DownloadLogData;
 
-/**
- * Builds the taxonomy list page CSV in the background, the same way the
- * species list page CSV is built (SpeciesListCSVThread in biodiv-species):
- * pages through the same ES list the page shows, writes every row to
- * /app/data/biodiv/data-archive/listpagecsv, mails the user and logs the
- * download.
- */
 public class TaxonomyListCSVThread implements Runnable {
 
 	private static final Logger logger = LoggerFactory.getLogger(TaxonomyListCSVThread.class);
@@ -111,8 +104,6 @@ public class TaxonomyListCSVThread implements Runnable {
 			String offsetPath = "";
 
 			while (true) {
-				// The request is only used to fetch ranks, which needs no user context.
-				// Filter counts are skipped: the CSV does not use them.
 				TaxonomyElasticNameListResponse page = taxonomyService.getEsTaxonList(null, taxonId, rankList,
 						statusList, positionList, PAGE_SIZE, offsetId, offsetPath, false);
 
@@ -131,7 +122,6 @@ public class TaxonomyListCSVThread implements Runnable {
 				Long lastId = items.get(items.size() - 1).getId();
 				logger.info("Taxonomy List Download RequestId = {} rows written = {}", authorId, seen.size());
 
-				// stop on the last page, or if a page brought nothing new
 				if (items.size() < PAGE_SIZE || newItems.isEmpty())
 					break;
 
@@ -174,11 +164,6 @@ public class TaxonomyListCSVThread implements Runnable {
 		}
 	}
 
-	/**
-	 * Writes one row per taxon. The list page only carries minimal data, so the
-	 * full ES documents of the page are fetched in one call for the extra
-	 * columns; a taxon missing there falls back to its minimal data.
-	 */
 	private void writeRows(CSVWriter writer, List<TaxonomyListMinimalData> items) {
 		if (items.isEmpty())
 			return;
@@ -191,10 +176,10 @@ public class TaxonomyListCSVThread implements Runnable {
 			String[] row;
 			if (doc != null) {
 				row = new String[] { str(doc.getId()), str(doc.getName()), str(doc.getCanonical_form()),
-						str(doc.getItalicised_form()), str(doc.getRank()), str(doc.getStatus()), str(doc.getPosition()), str(doc.getGroup_name()),
-						joinLongs(doc.getAccepted_ids()), join(doc.getAccepted_names()),
-						joinNodeNames(doc.getCommon_names(), "name", ", "), joinNodeNames(doc.getHierarchy(), "taxon_name", " > "),
-						str(doc.getPath()) };
+						str(doc.getItalicised_form()), str(doc.getRank()), str(doc.getStatus()), str(doc.getPosition()),
+						str(doc.getGroup_name()), joinLongs(doc.getAccepted_ids()), join(doc.getAccepted_names()),
+						joinNodeNames(doc.getCommon_names(), "name", ", "),
+						joinNodeNames(doc.getHierarchy(), "taxon_name", " > "), str(doc.getPath()) };
 			} else {
 				row = new String[] { str(item.getId()), str(item.getName()), "", "", str(item.getRank()),
 						str(item.getStatus()), str(item.getPosition()), "", joinLongs(item.getAcceptedIds()), "", "",
@@ -263,12 +248,6 @@ public class TaxonomyListCSVThread implements Runnable {
 		return values.stream().filter(v -> v != null).map(String::valueOf).collect(Collectors.joining(", "));
 	}
 
-	/**
-	 * Takes one field from each JSON node. Their shape comes from
-	 * extendedTaxonDefinition.sql: hierarchy entries are {taxon_id, taxon_rank,
-	 * taxon_name}, common names are {id, name, language_id, language_name,
-	 * three_letter_code}.
-	 */
 	private static String joinNodeNames(List<JsonNode> nodes, String field, String separator) {
 		if (nodes == null)
 			return "";

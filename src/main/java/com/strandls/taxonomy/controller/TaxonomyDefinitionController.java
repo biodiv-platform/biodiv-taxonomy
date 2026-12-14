@@ -90,7 +90,6 @@ import jakarta.ws.rs.core.Response.Status;
 @Produces(MediaType.APPLICATION_JSON)
 public class TaxonomyDefinitionController {
 
-	/** Where name-matching result files are written: base path + module path + "/" + file name */
 	private static final String NAME_MATCHING_BASE_PATH = "/app/data/biodiv";
 	private static final String NAME_MATCHING_MODULE_PATH = "/taxonomy/namematching";
 
@@ -117,7 +116,7 @@ public class TaxonomyDefinitionController {
 
 	@Inject
 	private TaxonomyEventProducer taxonomyEventProducer;
-	
+
 	@Inject
 	private UtilityServiceApi utilityServiceApi;
 
@@ -224,9 +223,8 @@ public class TaxonomyDefinitionController {
 		if (filePart == null) {
 			return Response.status(Response.Status.BAD_REQUEST).entity("File not present").build();
 		}
-		//NameMatching result = taxonomyService.nameMatching(filePart, index, synonym, cname, rank);
-		TaxonomyNameMatchingThread nameMatchingThread = new TaxonomyNameMatchingThread(filePart, index, synonym,
-				cname, rank, esServicesApi, utilityServiceApi, NAME_MATCHING_BASE_PATH, NAME_MATCHING_MODULE_PATH, userId);
+		TaxonomyNameMatchingThread nameMatchingThread = new TaxonomyNameMatchingThread(filePart, index, synonym, cname,
+				rank, esServicesApi, utilityServiceApi, NAME_MATCHING_BASE_PATH, NAME_MATCHING_MODULE_PATH, userId);
 
 		Thread thread = new Thread(nameMatchingThread);
 		thread.start();
@@ -534,11 +532,10 @@ public class TaxonomyDefinitionController {
 			@ApiResponse(responseCode = "400", description = "Unable to search", content = @Content(schema = @Schema(implementation = String.class))) })
 	public Response listSearch(@QueryParam("bulkAction") String bulkAction, @QueryParam("selectAll") Boolean selectAll,
 			@QueryParam("bulkTaxonIds") String bulkTaxonIds, @QueryParam("bulkPosition") String bulkPosition,
-			@QueryParam("excludeIds") String excludeIds,
-			// same filter as esList, used when selectAll=true
-			@QueryParam("taxonId") Long taxonId, @QueryParam("rankList") String rankList,
-			@QueryParam("statusList") String statusList, @QueryParam("positionList") String positionList,
-			@Context HttpServletRequest request, @Context UriInfo uriInfo) {
+			@QueryParam("excludeIds") String excludeIds, @QueryParam("taxonId") Long taxonId,
+			@QueryParam("rankList") String rankList, @QueryParam("statusList") String statusList,
+			@QueryParam("positionList") String positionList, @Context HttpServletRequest request,
+			@Context UriInfo uriInfo) {
 		try {
 			boolean hasAction = bulkAction != null && !bulkAction.isEmpty();
 			boolean hasIds = bulkTaxonIds != null && !bulkTaxonIds.isEmpty();
@@ -559,7 +556,6 @@ public class TaxonomyDefinitionController {
 				}
 			}
 
-			// IDs are resolved, so hand off as a normal explicit-ID job
 			TaxonomyBulkMappingThread bulkMappingThread = new TaxonomyBulkMappingThread(false, bulkAction, taxonIds,
 					bulkPosition, taxonomyDefinitionDao, acceptedSynonymDao, commonNameDao, taxonomyESOperation,
 					taxonomyRegistryDao, esServicesApi, taxonomyEventProducer);
@@ -574,10 +570,6 @@ public class TaxonomyDefinitionController {
 
 	private static final int SELECT_ALL_PAGE_SIZE = 1000;
 
-	/**
-	 * All taxon IDs matching the esList filter, minus excludeIds, as a
-	 * comma-separated string
-	 */
 	private String resolveSelectAllIds(HttpServletRequest request, Long taxonId, String rankList, String statusList,
 			String positionList, String excludeIds) throws Exception {
 
@@ -609,8 +601,6 @@ public class TaxonomyDefinitionController {
 				lastId = id;
 			}
 
-			// stop on the last page, or if a page brought nothing new (guards against
-			// looping forever)
 			if (items.size() < SELECT_ALL_PAGE_SIZE || ids.size() == before)
 				break;
 
@@ -655,7 +645,6 @@ public class TaxonomyDefinitionController {
 					if (profile != null && profile.getId() != null)
 						userId = profile.getId();
 				} catch (Exception e) {
-					// fall back to the authorId query param, as the species list does
 				}
 				taxonomyService.csvDownload(request, taxonId, rankList, statusList, positionList,
 						uriInfo.getRequestUri().toString(), userId);
@@ -704,7 +693,6 @@ public class TaxonomyDefinitionController {
 		}
 	}
 
-	/** A non-negative column index from a multipart field, or null when the field is absent or blank. */
 	private static Integer optionalColumn(FormDataMultiPart multiPart, String field) {
 		FormDataBodyPart part = multiPart.getField(field);
 		if (part == null || part.getValue() == null || part.getValue().isBlank()) {
@@ -767,7 +755,7 @@ public class TaxonomyDefinitionController {
 					Response.status(Response.Status.BAD_REQUEST).entity(e.getMessage()).build());
 		}
 	}
-	
+
 	@GET
 	@Path("/namematching/latest/{userId}")
 	@Produces(MediaType.APPLICATION_JSON)
@@ -776,24 +764,22 @@ public class TaxonomyDefinitionController {
 			@ApiResponse(responseCode = "200", description = "fileName, filePath (relative to the storage base path) and lastModified", content = @Content(schema = @Schema(implementation = Map.class))),
 			@ApiResponse(responseCode = "403", description = "Not the same user and not an admin", content = @Content(schema = @Schema(implementation = String.class))),
 			@ApiResponse(responseCode = "404", description = "No name-matching file for this user", content = @Content(schema = @Schema(implementation = String.class))) })
-	public Response getLatestNameMatchingFile(@Context HttpServletRequest request,
-			@PathParam("userId") Long userId) {
+	public Response getLatestNameMatchingFile(@Context HttpServletRequest request, @PathParam("userId") Long userId) {
 		CommonProfile profile = AuthUtil.getProfileFromRequest(request);
 		if (profile == null || profile.getId() == null) {
 			return Response.status(Status.UNAUTHORIZED).entity("User not logged in").build();
 		}
-		// A user can only see their own files; admins can see anyone's
+
 		if (!String.valueOf(userId).equals(profile.getId()) && !TaxonomyUtil.isAdmin(request)) {
 			return Response.status(Status.FORBIDDEN).entity("Not allowed to view another user's files").build();
 		}
 
 		File dir = new File(NAME_MATCHING_BASE_PATH + NAME_MATCHING_MODULE_PATH);
 		String prefix = userId + "_";
-		File[] files = dir.listFiles(
-				f -> f.isFile() && f.getName().startsWith(prefix) && f.getName().endsWith(".xlsx"));
+		File[] files = dir
+				.listFiles(f -> f.isFile() && f.getName().startsWith(prefix) && f.getName().endsWith(".xlsx"));
 		if (files == null || files.length == 0) {
-			return Response.status(Status.NOT_FOUND).entity("No name-matching file found for user " + userId)
-					.build();
+			return Response.status(Status.NOT_FOUND).entity("No name-matching file found for user " + userId).build();
 		}
 
 		File latest = Arrays.stream(files).max(Comparator.comparingLong(File::lastModified)).get();
@@ -809,40 +795,34 @@ public class TaxonomyDefinitionController {
 	@Consumes(MediaType.MULTIPART_FORM_DATA)
 	@Produces(MediaType.APPLICATION_JSON)
 	public Response getNameMatchingResultsFromFile(@FormDataParam("file") FormDataBodyPart filePart) {
- 
+
 		if (filePart == null) {
 			return Response.status(Status.BAD_REQUEST).entity("Missing form field 'file'").build();
 		}
- 
+
 		byte[] bytes;
 		try (InputStream in = filePart.getValueAs(InputStream.class)) {
 			bytes = in.readAllBytes();
 		} catch (Exception e) {
-			//logger.error("Could not read uploaded file: {}", e.getMessage(), e);
 			return Response.status(Status.BAD_REQUEST).entity("Could not read the uploaded file").build();
 		}
- 
-		// An .xlsx is a zip archive, so it must start with "PK". If it doesn't, the
-		// client sent something other than the file (e.g. a file name, "[object
-		// Object]", or JSON), so say exactly what arrived.
+
 		if (bytes.length < 4 || bytes[0] != 'P' || bytes[1] != 'K') {
 			String preview = new String(bytes, 0, Math.min(bytes.length, 60), StandardCharsets.UTF_8)
 					.replaceAll("[^\\x20-\\x7E]", "?");
 			String message = "The uploaded 'file' is not an .xlsx file: received " + bytes.length
 					+ " bytes, content type '" + filePart.getMediaType() + "', starting with '" + preview + "'";
-			//logger.warn(message);
 			return Response.status(Status.BAD_REQUEST).entity(message).build();
 		}
- 
+
 		try {
 			NameMatching result = NameMatchingResultReader.read(new ByteArrayInputStream(bytes));
 			return Response.ok(result).build();
 		} catch (IllegalArgumentException e) {
 			return Response.status(Status.BAD_REQUEST).entity(e.getMessage()).build();
 		} catch (Exception e) {
-			//logger.error("Failed to read processed name-matching file: {}", e.getMessage(), e);
 			return Response.status(Status.INTERNAL_SERVER_ERROR).entity("Could not read the file").build();
 		}
 	}
- 
+
 }

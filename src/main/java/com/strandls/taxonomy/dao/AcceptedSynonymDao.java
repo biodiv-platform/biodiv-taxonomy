@@ -29,7 +29,6 @@ public class AcceptedSynonymDao extends AbstractDAO<AcceptedSynonym, Long> {
 	private static final String SYNONYM_ID = "synonymId";
 
 	public final class DbUtils {
-		// Well under PostgreSQL's 65,535 limit, leaving room for other parameters
 		public static final int IN_CLAUSE_CHUNK_SIZE = 10_000;
 
 		public static <T> List<List<T>> chunk(List<T> list, int size) {

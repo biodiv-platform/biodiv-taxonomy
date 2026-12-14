@@ -16,13 +16,9 @@ public class BatchUpload {
 	private String acceptedId;
 	private String rank;
 	private Map<String, String> updateHier;
-	/** From the Given Names sheet "TargetNameSourceId" column (→ taxonomy_definition.name_source_id) */
 	private String targetNameSourceId;
-	/** From the Given Names sheet "TargetViaDatasource" column (→ taxonomy_definition.via_datasource) */
 	private String targetViaDatasource;
-	/** From the Given Names sheet "TargetMatchId" column (→ taxonomy_definition.match_id) */
 	private String targetMatchId;
-	/** From the Given Names sheet "TargetMatchDatabaseName" column (→ taxonomy_definition.match_database_name) */
 	private String targetMatchDatabaseName;
 
 	private List<String> synonyms;
@@ -128,7 +124,7 @@ public class BatchUpload {
 	public void setCommonNames(List<String> commonNames) {
 		this.commonNames = commonNames;
 	}
-	
+
 	public List<String> getPositionHier() {
 		return positionHier;
 	}
@@ -136,7 +132,7 @@ public class BatchUpload {
 	public void setPositionHier(List<String> positionHier) {
 		this.positionHier = positionHier;
 	}
-	
+
 	public Map<String, String> getUpdateHier() {
 		return updateHier;
 	}

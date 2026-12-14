@@ -34,7 +34,7 @@ public class TaxonomyElasticNameListResponse {
 	public void setCount(Long totalCount) {
 		this.count = totalCount;
 	}
-	
+
 	public MapAggregationResponse getAggregationData() {
 		return aggregationData;
 	}

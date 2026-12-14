@@ -22,32 +22,10 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.strandls.taxonomy.pojo.response.NameMatching;
 
-/**
- * Turns a workbook written by {@link TaxonomyNameMatchingThread} (original
- * columns + appended result columns) back into the {@link NameMatching}
- * response the thread used to build: headers, data, synonym, cname and
- * hierarchy, with the same keys as before.
- *
- * Only the file is needed: the result columns are at the front of the first
- * sheet, and the settings used to process it (index, synonym, cname, rank) are
- * read from the hidden {@value TaxonomyNameMatchingThread#META_SHEET} sheet.
- *
- * Synonym and rank-column matches are read with all their fields (position,
- * group_name, hierarchy, acceptedId, ...) from the hidden
- * {@value TaxonomyNameMatchingThread#DETAILS_SHEET} sheet. Files processed
- * before that sheet existed fall back to the summary text, where only name,
- * rank, status, id and speciesId are available.
- *
- * Given-name and synonym matches that are SYNONYMs also carry "acceptedNames":
- * the accepted taxa they point to, each {id, name} (from accepted_ids and
- * accepted_names in Elasticsearch); null when not a synonym, or for files
- * processed before this was added.
- */
 public final class NameMatchingResultReader {
 
 	private static final Logger logger = LoggerFactory.getLogger(NameMatchingResultReader.class);
 
-	// Must match the headers and formats written by TaxonomyNameMatchingThread
 	static final String COL_MATCH_STATUS = "Match Status";
 	static final String COL_MATCH_COUNT = "Match Count";
 	static final String COL_NAME = "Matched Name";
@@ -59,7 +37,6 @@ public final class NameMatchingResultReader {
 	static final String COL_TAXON_ID = "Taxon Id";
 	static final String COL_ACCEPTED_ID = "Accepted Id";
 	static final String COL_SPECIES_ID = "Species Id";
-	/** Optional: files processed before it was added don't have it */
 	static final String COL_ACCEPTED_NAMES = "Accepted Names";
 	static final String COL_SYNONYMS = "Synonym Matches";
 	static final String COL_CNAME_MATCHES = "Common Name Matches";
@@ -71,28 +48,20 @@ public final class NameMatchingResultReader {
 	private static final String MATCH_SEPARATOR = " | ";
 	private static final String MISSING = "-";
 
-	/** "Name (rank, status, id=1, speciesId=2)" followed by "; " or end of text. */
 	private static final Pattern DESCRIBED_MATCH = Pattern
 			.compile("(.+?) \\(([^,()]*), ([^,()]*), id=(\\d+|-)(?:, speciesId=(\\d+))?\\)(?:; |$)");
 
-	/** "Name [id=1]" (id may be "-") followed by "; " or end of text */
 	private static final Pattern ACCEPTED_NAME = Pattern.compile("(.+?) \\[id=(\\d+|-)\\](?:; |$)");
 
-	/** "Lang: name (id=1,2)" */
 	private static final Pattern CNAME_MATCH = Pattern.compile("^(.*?): (.*) \\(id=([\\d,]+)\\)$");
 
 	private NameMatchingResultReader() {
 	}
 
-	/**
-	 * @throws IllegalArgumentException if the file is not a processed
-	 *                                  name-matching file
-	 */
 	public static NameMatching read(InputStream inputStream) throws IOException {
 
 		try (Workbook workbook = new XSSFWorkbook(inputStream)) {
 
-			// ---- Settings saved by the thread in the hidden sheet ----
 			Sheet metaSheet = workbook.getSheet(TaxonomyNameMatchingThread.META_SHEET);
 			if (metaSheet == null) {
 				throw new IllegalArgumentException("This is not a processed name-matching file (no '"
@@ -112,14 +81,12 @@ public final class NameMatchingResultReader {
 			int resultColumnCount = metaInt(meta, TaxonomyNameMatchingThread.META_RESULT_COLUMNS, null);
 			String rank = meta.get(TaxonomyNameMatchingThread.META_RANK);
 
-			// The data is always on the first sheet (the meta sheet is added after it)
 			Sheet sheet = workbook.getSheetAt(0);
 			Row headersRow = sheet.getRow(0);
 			if (headersRow == null) {
 				throw new IllegalArgumentException("The file has no header row");
 			}
 
-			// Result columns are 0..resultColumnCount-1; original columns follow
 			List<String> headers = new ArrayList<>();
 			Map<String, Integer> resultCols = new HashMap<>();
 			for (Cell header : headersRow) {
@@ -165,13 +132,11 @@ public final class NameMatchingResultReader {
 			result.setSynonym(builder.synonymMap);
 			result.setCname(builder.commonNameMap);
 			result.setHierarchy(builder.hierMap);
-			// Scientific name column, as an index into headers (the original columns)
 			result.setColumn(index);
 			return result;
 		}
 	}
 
-	/** Holds the maps being filled while walking the rows. */
 	private static final class Builder {
 		private final List<String> headers;
 		private final Map<String, Integer> resultCols;
@@ -179,16 +144,13 @@ public final class NameMatchingResultReader {
 		private final int index;
 		private final int synonym;
 		private final int cname;
-		/** Original column N is at N + offset in the processed file. */
 		private final int offset;
-		/** Full synonym / rank match details from the hidden sheet: row#kind#name -> matches. */
 		private final Map<String, List<Map<String, Object>>> details;
 
 		final List<Map<String, Object>> values = new ArrayList<>();
 		final Map<String, Object> synonymMap = new LinkedHashMap<>();
 		final Map<String, Object> commonNameMap = new LinkedHashMap<>();
 		final Map<String, Object> hierMap = new LinkedHashMap<>();
-		/** Same role as matchMap in the old code: first result per rank-column value is reused. */
 		private final Map<String, List<Object>> hierCache = new HashMap<>();
 
 		Builder(List<String> headers, Map<String, Integer> resultCols, Map<Integer, String> rankMap, int index,
@@ -203,7 +165,6 @@ public final class NameMatchingResultReader {
 			this.details = details;
 		}
 
-		/** Cell of an ORIGINAL column (by its index in the uploaded file). */
 		private Cell orig(Row row, int originalCol) {
 			return row.getCell(originalCol + offset);
 		}
@@ -211,7 +172,7 @@ public final class NameMatchingResultReader {
 		void addRow(Row row) {
 			Cell cell = orig(row, index);
 			if (cell == null) {
-				return; // the old code skipped these rows too
+				return;
 			}
 			String cellText = cell.toString();
 			int rowNum = row.getRowNum();
@@ -225,7 +186,6 @@ public final class NameMatchingResultReader {
 			String status = resultText(row, COL_MATCH_STATUS);
 			boolean parsed = !("Could not parse".equals(status) || "No name".equals(status));
 
-			// ---- Synonyms (old code handled these whether or not the main name parsed) ----
 			if (synonym != -1 && resultCols.containsKey(COL_SYNONYMS)) {
 				Cell synCell = orig(row, synonym);
 				if (synCell != null) {
@@ -233,11 +193,10 @@ public final class NameMatchingResultReader {
 					for (String syn : synCell.toString().split("\\s*\\|\\s*")) {
 						String r = synResults.get(syn);
 						if (r == null || "could not parse".equals(r)) {
-							continue; // old code: unparsed synonyms got no entry
+							continue;
 						}
 						List<Object> matches = "no match".equals(r) ? new ArrayList<>()
-								: detailedOr(rowNum, TaxonomyNameMatchingThread.DETAIL_SYNONYM, syn, cellText,
-										r);
+								: detailedOr(rowNum, TaxonomyNameMatchingThread.DETAIL_SYNONYM, syn, cellText, r);
 						synonymMap.put(syn + "#" + cellText + "#" + rowNum, matches);
 					}
 				}
@@ -280,8 +239,9 @@ public final class NameMatchingResultReader {
 							if (cnamedet.length < 2) {
 								continue;
 							}
-							commonNameMap.put(cnamedet[1].trim() + "#" + cellText + "#" + cnamedet[0].trim() + "#"
-									+ rowNum, new HashMap<String, Object>());
+							commonNameMap.put(
+									cnamedet[1].trim() + "#" + cellText + "#" + cnamedet[0].trim() + "#" + rowNum,
+									new HashMap<String, Object>());
 						}
 					}
 				}
@@ -313,10 +273,6 @@ public final class NameMatchingResultReader {
 			}
 		}
 
-		/**
-		 * Matches from the hidden details sheet (all fields) if present, otherwise
-		 * parsed from the summary text (name, rank, status, id, speciesId only).
-		 */
 		private List<Object> detailedOr(int rowNum, String kind, String name, String source, String summary) {
 			List<Map<String, Object>> full = details.get(rowNum + "#" + kind + "#" + name);
 			if (full == null) {
@@ -324,7 +280,6 @@ public final class NameMatchingResultReader {
 			}
 			List<Object> matches = new ArrayList<>();
 			for (Map<String, Object> d : full) {
-				// Same fields and order as the old response for synonym / hierarchy matches
 				Map<String, Object> optMatch = new LinkedHashMap<>();
 				optMatch.put("name", d.get("name"));
 				optMatch.put("rank", d.get("rank"));
@@ -337,7 +292,6 @@ public final class NameMatchingResultReader {
 				optMatch.put("acceptedId", d.get("acceptedId"));
 				optMatch.put("speciesId",
 						d.get("speciesId") instanceof Number ? ((Number) d.get("speciesId")).longValue() : null);
-				// Synonym-column matches only (written by the thread for synonyms, not rank columns)
 				if (TaxonomyNameMatchingThread.DETAIL_SYNONYM.equals(kind)) {
 					optMatch.put("acceptedNames", d.get("acceptedNames"));
 				}
@@ -392,7 +346,6 @@ public final class NameMatchingResultReader {
 			}
 		}
 
-		/** n values from a per-match column; missing values become null. */
 		private List<String> perMatch(Row row, String column, int n) {
 			String s = resultText(row, column);
 			String[] parts = n == 1 ? new String[] { s } : s.split(Pattern.quote(MATCH_SEPARATOR), -1);
@@ -411,13 +364,12 @@ public final class NameMatchingResultReader {
 
 	private static final ObjectMapper JSON = new ObjectMapper();
 
-	/** Reads the hidden details sheet, if the file has one: row#kind#name -> matches. */
 	@SuppressWarnings("unchecked")
 	private static Map<String, List<Map<String, Object>>> readDetails(Workbook workbook) {
 		Map<String, List<Map<String, Object>>> details = new HashMap<>();
 		Sheet sheet = workbook.getSheet(TaxonomyNameMatchingThread.DETAILS_SHEET);
 		if (sheet == null) {
-			return details; // older file: fall back to the summary text
+			return details;
 		}
 		for (Row r : sheet) {
 			if (r.getRowNum() == 0) {
@@ -440,7 +392,7 @@ public final class NameMatchingResultReader {
 	}
 
 	// ------------------------------------------------------------------------
-	// Parsing helpers (package-private for tests)
+	// Parsing helpers
 	// ------------------------------------------------------------------------
 
 	/** "syn1 => ... | syn2 => no match" -> {syn1: "...", syn2: "no match"} */
@@ -458,7 +410,9 @@ public final class NameMatchingResultReader {
 		return result;
 	}
 
-	/** Parses "Name (rank, status, id=1, speciesId=2); Name2 (...)" into match maps. */
+	/**
+	 * Parses "Name (rank, status, id=1, speciesId=2); Name2 (...)" into match maps.
+	 */
 	static List<Object> parseDescribedMatches(String text, String source) {
 		List<Object> matches = new ArrayList<>();
 		Matcher m = DESCRIBED_MATCH.matcher(text);
@@ -542,16 +496,10 @@ public final class NameMatchingResultReader {
 		return result;
 	}
 
-	/** "Name [rank, id=1]" (current format) */
 	private static final Pattern HIER_NODE = Pattern.compile("^(.*) \\[([^\\[\\],]*), id=(\\d+|-)\\]$");
-	/** "{taxon_id=1, taxon_rank=root, taxon_name=Root}" (format of earlier files) */
 	private static final Pattern HIER_NODE_MAP = Pattern
 			.compile("^\\{taxon_id=([^,]*), taxon_rank=([^,]*), taxon_name=(.*)\\}$");
 
-	/**
-	 * "Animalia [kingdom, id=872] > Chordata [phylum, id=20218]" ->
-	 * [{taxon_id: 872, taxon_rank: kingdom, taxon_name: Animalia}, ...]
-	 */
 	static List<Map<String, Object>> toHierarchy(String text) {
 		if (text == null || text.isEmpty()) {
 			return null;
@@ -581,7 +529,6 @@ public final class NameMatchingResultReader {
 		return nodes;
 	}
 
-	/** "1,2" -> [1, 2]; non-numeric parts are kept as text. */
 	static List<Object> toIdList(String text) {
 		if (text == null || text.isEmpty()) {
 			return null;
@@ -617,7 +564,7 @@ public final class NameMatchingResultReader {
 			return defaultValue;
 		}
 		try {
-			return (int) Double.parseDouble(v); // tolerate "3.0" if a spreadsheet app re-typed it
+			return (int) Double.parseDouble(v);
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException("Processed file has an invalid '" + key + "': " + v);
 		}

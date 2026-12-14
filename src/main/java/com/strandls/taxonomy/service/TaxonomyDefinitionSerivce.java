@@ -49,7 +49,8 @@ public interface TaxonomyDefinitionSerivce {
 	public Map<String, Object> uploadFile(HttpServletRequest request, FormDataMultiPart multiPart)
 			throws IOException, ApiException, ExecutionException;
 
-	public NameMatching nameMatching(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname, String rank) throws IOException;
+	public NameMatching nameMatching(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname,
+			String rank) throws IOException;
 
 	public TaxonomicNames findSynonymCommonName(Long taxonId);
 
@@ -86,7 +87,6 @@ public interface TaxonomyDefinitionSerivce {
 	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId, String rankList,
 			String statusList, String positionList, Integer limit, Long offsetId, String offsetPath);
 
-
 	public TaxonomyElasticNameListResponse getEsTaxonList(HttpServletRequest request, Long taxonId, String rankList,
 			String statusList, String positionList, Integer limit, Long offsetId, String offsetPath,
 			boolean includeAggregation);
@@ -96,12 +96,6 @@ public interface TaxonomyDefinitionSerivce {
 
 	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart) throws IOException;
 
-	/**
-	 * Same as {@link #assignUpload(HttpServletRequest, FormDataBodyPart)}, reading
-	 * the name source ID / via datasource / match ID / match database name from the
-	 * given 0-based columns of the Given Names sheet. A null column was not mapped
-	 * and leaves that value empty.
-	 */
 	public List<BatchUpload> assignUpload(HttpServletRequest request, FormDataBodyPart filePart,
 			Integer nameSourceIdCol, Integer viaDatasourceCol, Integer matchIdCol, Integer matchDatabaseNameCol)
 			throws IOException;

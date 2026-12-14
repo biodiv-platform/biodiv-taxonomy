@@ -35,42 +35,8 @@ import com.strandls.esmodule.pojo.TaxonMatchQuery;
 import com.strandls.utility.controller.UtilityServiceApi;
 import com.strandls.utility.pojo.ParsedName;
 
-/**
- * Reads the uploaded workbook, matches every name in it, and writes a COPY of
- * the workbook with the match details appended as extra columns on the first
- * sheet. The uploaded file itself is never modified.
- *
- * The result columns are put at the FRONT of the sheet (columns A, B, ...) and
- * the original columns are moved right after them. The settings used (index,
- * synonym, cname, rank) are saved in a hidden sheet named {@value #META_SHEET},
- * so {@link NameMatchingResultReader} can rebuild the results from the file
- * alone.
- *
- * Result columns, in order:
- * <ul>
- * <li>Match Status, Match Count, Matched Name, Matched Rank, Matched Status,
- * Position, Group, Hierarchy, Taxon Id, Accepted Id, Species Id, Accepted Names</li>
- * <li>Synonym Matches (only if a synonym column was given)</li>
- * <li>Common Name Matches, Unmatched Common Names (only if a common-name column
- * was given)</li>
- * <li>"&lt;Rank&gt; Match" for every rank column given in {@code rank}</li>
- * </ul>
- * When a name has several matches, each per-match column lists the values in
- * the same order, separated by " | ", so the n-th value of every column belongs
- * to the same match.
- *
- * For a match that is a SYNONYM, the accepted name(s) it points to (accepted_ids
- * and accepted_names of the Elasticsearch match) are saved: in "Accepted Names"
- * for the given name, and as "acceptedNames" in the details JSON for
- * synonym-column matches.
- */
 public class TaxonomyNameMatchingThread implements Runnable {
 
-	/**
-	 * The uploaded file, read into memory while the request is still open. Jersey
-	 * deletes the multipart data once the request ends, so the background thread
-	 * must never read from the FormDataBodyPart itself.
-	 */
 	private byte[] fileBytes;
 	private String uploadedFileName;
 	private Integer index;
@@ -81,26 +47,19 @@ public class TaxonomyNameMatchingThread implements Runnable {
 	private UtilityServiceApi utilityServiceApi;
 	private String basePath;
 	private String modulePath;
-	/** Id of the user who uploaded the file; used as the file name prefix so results can be filtered per user. */
 	private Long userId;
 
-	/** Where the result copy was written; null until run() finishes successfully. */
 	private volatile File outputFile;
 
 	private static final int NAME_MATCH_BATCH_SIZE = 1000;
 	private static final int NAME_PARSE_BATCH_SIZE = 1000;
 	private static final String SYNONYM_STATUS = "SYNONYM";
 
-	/** Excel's hard limit on characters in a single cell. */
 	private static final int MAX_CELL_LENGTH = 32767;
 
 	private static final String MATCH_SEPARATOR = " | ";
 	private static final String MISSING = "-";
 
-	/**
-	 * Hidden sheet holding the settings used to process the file, so the
-	 * processed file can be read back without any other input.
-	 */
 	public static final String META_SHEET = "name_matching_meta";
 	public static final String META_VERSION = "version";
 	public static final String META_INDEX = "index";
@@ -110,75 +69,45 @@ public class TaxonomyNameMatchingThread implements Runnable {
 	public static final String META_RESULT_COLUMNS = "resultColumns";
 	public static final String META_VERSION_VALUE = "1";
 
-	/**
-	 * Hidden sheet with the full details (as JSON) of every synonym and rank-column
-	 * match, which the readable result columns only summarise.
-	 */
 	public static final String DETAILS_SHEET = "name_matching_details";
 	public static final String DETAIL_SYNONYM = "synonym";
 	public static final String DETAIL_RANK = "rank";
-	/** JSON is split into pieces of this size, safely under Excel's 32767-char cell limit. */
 	private static final int DETAIL_CHUNK = 30000;
 	private static final ObjectMapper JSON = new ObjectMapper();
 
 	private Sheet detailsSheet;
 	private int detailsRowNum;
 
-	/**
-	 * How far the original columns were shifted right to make room for the result
-	 * columns at the front. Original column N is at N + colOffset in the copy.
-	 */
 	private int colOffset = 0;
 
-	private static final String[] MAIN_RESULT_COLUMNS = { "Match Status", "Match Count", "Matched Name",
-			"Matched Rank", "Matched Status", "Position", "Group", "Hierarchy", "Taxon Id", "Accepted Id",
-			"Species Id", "Accepted Names" };
+	private static final String[] MAIN_RESULT_COLUMNS = { "Match Status", "Match Count", "Matched Name", "Matched Rank",
+			"Matched Status", "Position", "Group", "Hierarchy", "Taxon Id", "Accepted Id", "Species Id",
+			"Accepted Names" };
 
 	private final Logger logger = LoggerFactory.getLogger(TaxonomyNameMatchingThread.class);
 
-	// Lookup results shared by the passes in run()
 	private Map<String, ParsedName> parsedNames = new HashMap<>();
 	private Map<String, List<Object>> matchResults = new HashMap<>();
 	private Map<Long, Long> speciesIds = new HashMap<>();
 	private Map<String, String> hierFirstCell = new HashMap<>();
 	private Map<Integer, String> rankMap = new HashMap<>();
 
-	/**
-	 * Writes the result copy to the system temp directory. Prefer the constructor
-	 * that takes basePath / modulePath.
-	 */
 	public TaxonomyNameMatchingThread(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname,
 			String rank, EsServicesApi esServicesApi, UtilityServiceApi utilityServiceApi) {
 		this(filePart, index, synonym, cname, rank, esServicesApi, utilityServiceApi, null, null);
 	}
 
-	/**
-	 * The result copy is written to
-	 * {@code basePath + modulePath + File.separator + fileName}, the same way the
-	 * species list download builds its path. Missing folders are created.
-	 *
-	 * @param basePath   storage base path (as used for downloads)
-	 * @param modulePath module folder under basePath, e.g. "/taxonomy/namematching"
-	 */
 	public TaxonomyNameMatchingThread(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname,
 			String rank, EsServicesApi esServicesApi, UtilityServiceApi utilityServiceApi, String basePath,
 			String modulePath) {
 		this(filePart, index, synonym, cname, rank, esServicesApi, utilityServiceApi, basePath, modulePath, null);
 	}
 
-	/**
-	 * Same as above, and prefixes the result file name with the uploader's userId:
-	 * {@code <userId>_<uploaded file name>_matched_<timestamp>.xlsx}. List a user's
-	 * files by filtering on the {@code "<userId>_"} prefix.
-	 *
-	 * @param userId id of the logged-in user who uploaded the file
-	 */
 	public TaxonomyNameMatchingThread(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname,
 			String rank, EsServicesApi esServicesApi, UtilityServiceApi utilityServiceApi, String basePath,
 			String modulePath, Long userId) {
 		super();
 		this.userId = userId;
-		// Read now (request thread), not in run() (background thread)
 		try (InputStream in = filePart.getValueAs(InputStream.class)) {
 			this.fileBytes = in.readAllBytes();
 		} catch (IOException e) {
@@ -201,7 +130,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		this.modulePath = modulePath;
 	}
 
-	/** The written copy, or null if the thread has not finished or failed. */
 	public File getOutputFile() {
 		return outputFile;
 	}
@@ -209,7 +137,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 	@Override
 	public void run() {
 
-		// ---- Work on a copy of the incoming file (bytes read in the constructor) ----
 		try (Workbook workbook = new XSSFWorkbook(new ByteArrayInputStream(fileBytes))) {
 			Sheet sheet = workbook.getSheetAt(0);
 
@@ -226,7 +153,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 				return;
 			}
 
-			// ---- Pass 1: collect every name that needs parsing, then parse in bulk ----
 			Set<String> namesToParse = new LinkedHashSet<>();
 			for (Row row : sheet) {
 				if (row.getRowNum() == 0) {
@@ -257,8 +183,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 			namesToParse.removeIf(n -> n == null || n.isBlank());
 			parsedNames = bulkParseNames(namesToParse);
 
-			// ---- Pass 2: collect every (cell, canonical) pair that needs matching, then
-			// match in bulk ----
 			Map<String, TaxonMatchQuery> matchQueries = new LinkedHashMap<>();
 			for (Row row : sheet) {
 				if (row.getRowNum() == 0) {
@@ -283,7 +207,7 @@ public class TaxonomyNameMatchingThread implements Runnable {
 				// Main name
 				addMatchQuery(matchQueries, cellText, canonicalOf(parsedNames, cellText));
 
-				// Rank columns (first occurrence of each canonical only)
+				// Hierarchy columns (first occurrence of each canonical only)
 				for (Integer hierIndex : rankMap.keySet()) {
 					Cell hiercell = row.getCell(hierIndex);
 					if (hiercell != null) {
@@ -297,7 +221,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 			}
 			matchResults = bulkMatchNames(matchQueries);
 
-			// ---- Species ids for every matched taxon (one bulk call) ----
 			Set<Long> matchedTaxonIds = new LinkedHashSet<>();
 			for (List<Object> matchList : matchResults.values()) {
 				for (Object match : matchList) {
@@ -309,8 +232,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 			}
 			speciesIds = fetchSpeciesIds(new ArrayList<>(matchedTaxonIds));
 
-			// ---- Pass 3: move the original columns right and write the results at the
-			// front of the copy ----
 			List<Integer> rankCols = new ArrayList<>(new TreeSet<>(rankMap.keySet()));
 			List<String> resultHeaders = buildResultHeaders(rankCols);
 			shiftOriginalColumns(sheet, resultHeaders.size());
@@ -330,7 +251,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 			writeMetadata(workbook, resultHeaders.size());
 			workbook.setSheetHidden(workbook.getSheetIndex(detailsSheet), true);
 
-			// ---- Save the copy ----
 			File out = resolveOutputFile();
 			try (FileOutputStream fos = new FileOutputStream(out)) {
 				workbook.write(fos);
@@ -341,18 +261,10 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		} catch (Exception e) {
 			logger.error("Name matching failed: {}", e.getMessage(), e);
 		} finally {
-			fileBytes = null; // release the in-memory copy of the upload
+			fileBytes = null;
 		}
 	}
 
-	// ------------------------------------------------------------------------
-	// Writing result columns
-	// ------------------------------------------------------------------------
-
-	/**
-	 * Moves every original column right by {@code count}, keeping column widths,
-	 * so the result columns can go in columns 0..count-1.
-	 */
 	private void shiftOriginalColumns(Sheet sheet, int count) {
 		int lastCol = -1;
 		for (Row row : sheet) {
@@ -374,12 +286,10 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		colOffset = count;
 	}
 
-	/** Cell of an ORIGINAL column (by its index in the uploaded file). */
 	private Cell origCell(Row row, int originalCol) {
 		return row.getCell(originalCol + colOffset);
 	}
 
-	/** Creates the (later hidden) sheet holding full synonym / rank match details. */
 	private void startDetailsSheet(Workbook workbook) {
 		int existing = workbook.getSheetIndex(DETAILS_SHEET);
 		if (existing >= 0) {
@@ -394,11 +304,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		detailsRowNum = 1;
 	}
 
-	/**
-	 * Saves every field the old response had for these matches (position, group,
-	 * hierarchy, accepted ids, ...) as JSON, so the reader can restore them
-	 * exactly. Long JSON is split across columns to stay under the cell limit.
-	 */
 	private void addDetail(int dataRowNum, String kind, String name, List<Object> matches) {
 		try {
 			List<Map<String, Object>> slim = new ArrayList<>();
@@ -436,7 +341,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		}
 	}
 
-	/** Saves the processing settings in a hidden sheet of the copy. */
 	private void writeMetadata(Workbook workbook, int resultColumnCount) {
 		int existing = workbook.getSheetIndex(META_SHEET);
 		if (existing >= 0) {
@@ -533,7 +437,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		setText(row, col++, joinField(matches, "accepted_ids"));
 		setText(row, col++, String.join(MATCH_SEPARATOR, sids));
 
-		// Accepted names of synonym matches: "Name [id=1]; Name2 [id=2]" per match
 		List<String> accepted = new ArrayList<>();
 		for (Object match : matches) {
 			String a = formatAcceptedNames(acceptedNamesOf(match));
@@ -608,7 +511,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		}
 	}
 
-	/** common name + "#" + language -> ids, across all given matches. */
 	private Map<String, Set<Long>> buildCommonNameIndex(List<Object> matches) {
 		Map<String, Set<Long>> index = new HashMap<>();
 		for (Object match : matches) {
@@ -635,10 +537,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return index;
 	}
 
-	/**
-	 * Parses "Lang1: cn1, cn2, cn3 | Lang2: cn1" into [lang, name] pairs, skipping
-	 * empty or malformed segments.
-	 */
 	private List<String[]> parseCommonNames(String cellText, int rowNum) {
 		List<String[]> result = new ArrayList<>();
 		for (String langGroup : cellText.split("\\s*\\|\\s*")) {
@@ -661,7 +559,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return result;
 	}
 
-	/** "Name (rank, status, id=1, speciesId=2); Name2 (...)" */
 	private String describeMatches(List<Object> matches) {
 		List<String> parts = new ArrayList<>();
 		for (Object match : matches) {
@@ -680,7 +577,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return String.join("; ", parts);
 	}
 
-	/** One value per match for the given key, aligned by position. */
 	private static String joinField(List<Object> matches, String key) {
 		List<String> parts = new ArrayList<>();
 		for (Object match : matches) {
@@ -704,10 +600,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return value.toString();
 	}
 
-	/**
-	 * Hierarchy as "Animalia [kingdom, id=872] > Chordata [phylum, id=20218] > ...".
-	 * Keeps name, rank and id of every node so the reader can restore it exactly.
-	 */
 	private static String formatHierarchy(Object hierarchy) {
 		if (!(hierarchy instanceof Collection)) {
 			return fmt(hierarchy);
@@ -745,10 +637,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return String.join(",", parts);
 	}
 
-	/**
-	 * Accepted names of a match whose status is SYNONYM, from its accepted_ids and
-	 * accepted_names (same order) as {id, name}; null for any other match.
-	 */
 	private static List<Map<String, Object>> acceptedNamesOf(Object match) {
 		Map<?, ?> m = (Map<?, ?>) match;
 		if (!SYNONYM_STATUS.equalsIgnoreCase(fmt(m.get("status")))) {
@@ -789,7 +677,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		}
 	}
 
-	/** "Name [id=1]; Name2 [id=2]"; read back by NameMatchingResultReader */
 	private static String formatAcceptedNames(List<Map<String, Object>> taxa) {
 		if (taxa == null || taxa.isEmpty()) {
 			return "";
@@ -816,10 +703,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		row.createCell(col).setCellValue(v);
 	}
 
-	/**
-	 * basePath + modulePath + File.separator + fileName (falls back to the system
-	 * temp directory if no basePath was given). Creates missing folders.
-	 */
 	private File resolveOutputFile() throws IOException {
 		String fileName = buildFileName();
 		if (basePath == null || basePath.isBlank()) {
@@ -835,10 +718,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return out;
 	}
 
-	/**
-	 * "<userId>_<uploaded file name>_matched_<yyyyMMdd_HHmmss_SSS>.xlsx", or without
-	 * the "<userId>_" prefix when no user is known.
-	 */
 	private String buildFileName() {
 		String base = "name_matching";
 		if (uploadedFileName != null && !uploadedFileName.isBlank()) {
@@ -851,15 +730,13 @@ public class TaxonomyNameMatchingThread implements Runnable {
 	}
 
 	// ------------------------------------------------------------------------
-	// Bulk lookups (unchanged)
+	// Bulk lookups
 	// ------------------------------------------------------------------------
 
-	/** Key for a (scientificText, canonicalText) pair in the match-result map. */
 	private static String matchKey(String scientificText, String canonicalText) {
 		return scientificText + "\u0000" + canonicalText;
 	}
 
-	/** Simple canonical form from the bulk-parse map, or null if unparsed. */
 	private static String canonicalOf(Map<String, ParsedName> parsedNames, String name) {
 		ParsedName p = parsedNames.get(name);
 		if (p == null || p.getCanonical() == null) {
@@ -869,9 +746,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return (simple == null || simple.isBlank()) ? null : simple;
 	}
 
-	/**
-	 * Adds a (scientificText, canonicalText) pair to the bulk match request, once.
-	 */
 	private static void addMatchQuery(Map<String, TaxonMatchQuery> queries, String scientificText,
 			String canonicalText) {
 		if (canonicalText == null) {
@@ -885,11 +759,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		});
 	}
 
-	/**
-	 * Runs all match queries via the bulk match endpoint, in batches. Returns
-	 * matchKey -> list of matches (same shape as esServicesApi.match). Queries with
-	 * no matches, or whose batch failed, are absent from the map.
-	 */
 	@SuppressWarnings("unchecked")
 	private Map<String, List<Object>> bulkMatchNames(Map<String, TaxonMatchQuery> queries) {
 		Map<String, List<Object>> results = new HashMap<>();
@@ -899,7 +768,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 			List<TaxonMatchQuery> chunk = new ArrayList<>(
 					queryList.subList(start, Math.min(start + NAME_MATCH_BATCH_SIZE, queryList.size())));
 			try {
-				// Endpoint is declared as Object in Swagger; actual body is a list of lists
 				Object raw = esServicesApi.bulkMatch(chunk);
 				if (!(raw instanceof List)) {
 					logger.warn("Bulk match returned unexpected type for batch starting at {}", start);
@@ -923,24 +791,18 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		return results;
 	}
 
-	/** Matches for a pair from the bulk results; empty list if none. */
 	private static List<Object> lookupMatches(Map<String, List<Object>> matchResults, String scientificText,
 			String canonicalText) {
 		List<Object> m = matchResults.get(matchKey(scientificText, canonicalText));
 		return m != null ? m : new ArrayList<>();
 	}
 
-	/**
-	 * taxonConceptId -> speciesId for the given taxon ids, via the bulk species-id
-	 * endpoint. Taxa with no species (or a failed call) are absent from the map.
-	 */
 	private Map<Long, Long> fetchSpeciesIds(List<Long> taxonConceptIds) {
 		Map<Long, Long> result = new HashMap<>();
 		if (taxonConceptIds.isEmpty()) {
 			return result;
 		}
 		try {
-			// Endpoint is declared as Object in Swagger; JSON keys arrive as strings
 			Object raw = esServicesApi.getBulkSpeciesIds(taxonConceptIds);
 			if (raw instanceof Map) {
 				for (Map.Entry<?, ?> e : ((Map<?, ?>) raw).entrySet()) {
