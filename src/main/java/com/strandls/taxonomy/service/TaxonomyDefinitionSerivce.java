@@ -19,13 +19,11 @@ import com.strandls.taxonomy.pojo.request.TaxonomyPositionUpdate;
 import com.strandls.taxonomy.pojo.request.TaxonomySave;
 import com.strandls.taxonomy.pojo.request.TaxonomyStatusUpdate;
 import com.strandls.taxonomy.pojo.response.BatchUpload;
-import com.strandls.taxonomy.pojo.response.NameMatching;
 import com.strandls.taxonomy.pojo.response.TaxonomyDefinitionShow;
 import com.strandls.taxonomy.pojo.response.TaxonomyElasticNameListResponse;
 import com.strandls.taxonomy.pojo.response.TaxonomyNameListResponse;
 import com.strandls.taxonomy.pojo.response.TaxonomySearch;
 import com.strandls.taxonomy.service.exception.TaxonCreationException;
-import com.strandls.taxonomy.util.TaxonomyListMinimalData;
 import com.strandls.utility.ApiException;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -48,9 +46,6 @@ public interface TaxonomyDefinitionSerivce {
 
 	public Map<String, Object> uploadFile(HttpServletRequest request, FormDataMultiPart multiPart)
 			throws IOException, ApiException, ExecutionException;
-
-	public NameMatching nameMatching(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname,
-			String rank) throws IOException;
 
 	public TaxonomicNames findSynonymCommonName(Long taxonId);
 
