@@ -527,8 +527,11 @@ public class TaxonomyDefinitionController {
 	@Path("bulk")
 	@Consumes(MediaType.TEXT_PLAIN)
 	@Produces(MediaType.APPLICATION_JSON)
+	@ValidateUser
 	@Operation(summary = "Executes bulk actions", description = "Return species list data", responses = {
 			@ApiResponse(responseCode = "200", description = "Species list search results", content = @Content(schema = @Schema(implementation = TaxonomyDefinition.class))),
+			@ApiResponse(responseCode = "401", description = "Not logged in or invalid token", content = @Content(schema = @Schema(implementation = String.class))),
+			@ApiResponse(responseCode = "403", description = "Admin only", content = @Content(schema = @Schema(implementation = String.class))),
 			@ApiResponse(responseCode = "400", description = "Unable to search", content = @Content(schema = @Schema(implementation = String.class))) })
 	public Response listSearch(@QueryParam("bulkAction") String bulkAction, @QueryParam("selectAll") Boolean selectAll,
 			@QueryParam("bulkTaxonIds") String bulkTaxonIds, @QueryParam("bulkPosition") String bulkPosition,
@@ -536,16 +539,16 @@ public class TaxonomyDefinitionController {
 			@QueryParam("rankList") String rankList, @QueryParam("statusList") String statusList,
 			@QueryParam("positionList") String positionList, @Context HttpServletRequest request,
 			@Context UriInfo uriInfo) {
+		Response denied = rejectUnlessAdmin(request);
+		if (denied != null) {
+			return denied;
+		}
 		try {
 			boolean hasAction = bulkAction != null && !bulkAction.isEmpty();
 			boolean hasIds = bulkTaxonIds != null && !bulkTaxonIds.isEmpty();
 
 			if (!hasAction || !(Boolean.TRUE.equals(selectAll) || hasIds)) {
 				return Response.status(Status.OK).build();
-			}
-
-			if (request.getHeader(HttpHeaders.AUTHORIZATION) == null) {
-				return Response.status(Status.BAD_REQUEST).build();
 			}
 
 			String taxonIds = bulkTaxonIds;
@@ -566,6 +569,20 @@ public class TaxonomyDefinitionController {
 		} catch (Exception e) {
 			return Response.status(Status.BAD_REQUEST).entity(e.getMessage()).build();
 		}
+	}
+
+	/**
+	 * Null if the request comes from an admin, otherwise the response to send back.
+	 */
+	private static Response rejectUnlessAdmin(HttpServletRequest request) {
+		CommonProfile profile = AuthUtil.getProfileFromRequest(request);
+		if (profile == null || profile.getId() == null) {
+			return Response.status(Status.UNAUTHORIZED).entity("User not logged in").build();
+		}
+		if (profile.getAttribute("roles") == null || !TaxonomyUtil.isAdmin(request)) {
+			return Response.status(Status.FORBIDDEN).entity("Only admin can do this").build();
+		}
+		return null;
 	}
 
 	private static final int SELECT_ALL_PAGE_SIZE = 1000;
@@ -662,11 +679,18 @@ public class TaxonomyDefinitionController {
 	@POST
 	@Path(ApiConstants.UPLOAD + ApiConstants.ASSIGN)
 	@Consumes({ MediaType.MULTIPART_FORM_DATA })
+	@ValidateUser
 	@Operation(summary = "Upload the file for taxon definition search", requestBody = @RequestBody(required = true, description = "Multi-part file for name matching"), responses = {
 			@ApiResponse(responseCode = "200", description = "Success/failure as a map", content = @Content(schema = @Schema(implementation = NameMatching.class))),
 			@ApiResponse(responseCode = "400", description = "file not present", content = @Content(schema = @Schema(implementation = String.class))),
+			@ApiResponse(responseCode = "401", description = "Not logged in or invalid token", content = @Content(schema = @Schema(implementation = String.class))),
+			@ApiResponse(responseCode = "403", description = "Admin only", content = @Content(schema = @Schema(implementation = String.class))),
 			@ApiResponse(responseCode = "500", description = "ERROR", content = @Content(schema = @Schema(implementation = String.class))) })
 	public Response uploadAssign(@Context HttpServletRequest request, final FormDataMultiPart multiPart) {
+		Response denied = rejectUnlessAdmin(request);
+		if (denied != null) {
+			return denied;
+		}
 		// Required fields
 		FormDataBodyPart filePart = multiPart.getField("file");
 		if (filePart == null) {
@@ -713,11 +737,18 @@ public class TaxonomyDefinitionController {
 	@Path(ApiConstants.BATCHUPLOAD)
 	@Consumes({ MediaType.APPLICATION_JSON })
 	@Produces({ MediaType.APPLICATION_JSON })
+	@ValidateUser
 	@Operation(summary = "Confirm and create accepted taxa from batch upload", requestBody = @RequestBody(required = true, description = "List of accepted taxa to create"), responses = {
 			@ApiResponse(responseCode = "200", description = "Success/failure as a map", content = @Content(schema = @Schema(implementation = BatchUpload.class))),
 			@ApiResponse(responseCode = "400", description = "invalid request", content = @Content(schema = @Schema(implementation = String.class))),
+			@ApiResponse(responseCode = "401", description = "Not logged in or invalid token", content = @Content(schema = @Schema(implementation = String.class))),
+			@ApiResponse(responseCode = "403", description = "Admin only", content = @Content(schema = @Schema(implementation = String.class))),
 			@ApiResponse(responseCode = "500", description = "ERROR", content = @Content(schema = @Schema(implementation = String.class))) })
 	public Response confirmAssign(@Context HttpServletRequest request, final List<BatchUpload> confirmRequests) {
+		Response denied = rejectUnlessAdmin(request);
+		if (denied != null) {
+			return denied;
+		}
 		if (confirmRequests == null || confirmRequests.isEmpty()) {
 			return Response.status(Response.Status.BAD_REQUEST).entity("No accepted taxa provided").build();
 		}
