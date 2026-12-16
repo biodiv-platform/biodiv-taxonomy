@@ -29,6 +29,7 @@ import org.glassfish.jersey.media.multipart.FormDataBodyPart;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.strandls.esmodule.controllers.EsServicesApi;
 import com.strandls.esmodule.pojo.TaxonMatchQuery;
@@ -759,7 +760,6 @@ public class TaxonomyNameMatchingThread implements Runnable {
 		});
 	}
 
-	@SuppressWarnings("unchecked")
 	private Map<String, List<Object>> bulkMatchNames(Map<String, TaxonMatchQuery> queries) {
 		Map<String, List<Object>> results = new HashMap<>();
 		List<TaxonMatchQuery> queryList = new ArrayList<>(queries.values());
@@ -773,7 +773,9 @@ public class TaxonomyNameMatchingThread implements Runnable {
 					logger.warn("Bulk match returned unexpected type for batch starting at {}", start);
 					continue;
 				}
-				List<List<Object>> matched = (List<List<Object>>) raw;
+				// Newer esmodule clients return typed objects: the rest of this class reads maps
+				List<List<Object>> matched = JSON.convertValue(raw, new TypeReference<List<List<Object>>>() {
+				});
 				if (matched.size() != chunk.size()) {
 					logger.warn("Bulk match returned {} results for {} queries", matched.size(), chunk.size());
 				}

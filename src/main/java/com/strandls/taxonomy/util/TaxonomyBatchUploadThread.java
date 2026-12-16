@@ -236,6 +236,18 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 
 		pushToElastic(taxonIds);
+		// Existing synonyms moved to, or repositioned under, the created names
+		sendBulkUpdate(updates, updateIds);
+	}
+
+	private void sendBulkUpdate(List<TaxonomyBulkUpdateData> updates, List<Long> updateIds) {
+		if (updates.isEmpty()) {
+			return;
+		}
+		TaxonomyBulkUpdateRequest taxonomyData = new TaxonomyBulkUpdateRequest();
+		taxonomyData.setRecoIds(updateIds);
+		taxonomyData.setUpdates(updates);
+		taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true, false);
 	}
 
 	private void processPositionHierBatch(Map<Long, String> positionbatch, Long userId) {
@@ -255,6 +267,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				update.setPosition(t.getPosition());
 				update.setTargetId(t.getId());
 				updates.add(update);
+				updateIds.add(t.getId());
 				taxonIds.add(t.getId());
 			} catch (Exception e) {
 				logger.error("Taxonomy batch upload by user {}: position change failed for taxon {}, skipping it: {}",
@@ -263,13 +276,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 
 		pushToElastic(taxonIds);
-
-		if (!updates.isEmpty()) {
-			TaxonomyBulkUpdateRequest taxonomyData = new TaxonomyBulkUpdateRequest();
-			taxonomyData.setRecoIds(updateIds);
-			taxonomyData.setUpdates(updates);
-			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true, false);
-		}
+		sendBulkUpdate(updates, updateIds);
 	}
 
 	private void processUpdateBatch(List<BatchUpload> batch, Long userId, BatchCounters counters,
@@ -298,13 +305,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 
 		pushToElastic(taxonIds);
-
-		if (!updates.isEmpty()) {
-			TaxonomyBulkUpdateRequest taxonomyData = new TaxonomyBulkUpdateRequest();
-			taxonomyData.setRecoIds(updateIds);
-			taxonomyData.setUpdates(updates);
-			taxonomyEventProducer.sendTaxonomyUpdate(taxonomyData, true, true, false);
-		}
+		sendBulkUpdate(updates, updateIds);
 	}
 
 	// ------------------------------------------------------------------
@@ -766,8 +767,9 @@ public class TaxonomyBatchUploadThread implements Runnable {
 						parsedName.getAuthorship() != null ? parsedName.getAuthorship().getVerbatim() : null);
 				taxonomyDefinition = update(taxonomyDefinition);
 
-				taxonIds = taxonomyDao.getAllChildren(acceptedId);
-				taxonIds.addAll(acceptedSynonymDao.findSynonymIdsByAcceptedIds(taxonIds));
+				List<Long> renamedIds = taxonomyDao.getAllChildren(acceptedId);
+				taxonIds.addAll(renamedIds);
+				taxonIds.addAll(acceptedSynonymDao.findSynonymIdsByAcceptedIds(renamedIds));
 
 				update.setName(taxonomyDefinition.getName());
 				update.setNormalizedName(taxonomyDefinition.getNormalizedForm());
@@ -831,6 +833,8 @@ public class TaxonomyBatchUploadThread implements Runnable {
 					TaxonomyBulkUpdateData update = new TaxonomyBulkUpdateData();
 					update.setPosition(taxonomyDefinition.getPosition());
 					update.setTargetId(taxonId);
+					updates.add(update);
+					updateIds.add(taxonId);
 					taxonIds.add(taxonId);
 				}
 				if (parts[2].equals("SYNONYM") && Double.parseDouble(parts[5]) != acceptedId) {
