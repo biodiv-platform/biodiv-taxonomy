@@ -102,6 +102,7 @@ import com.strandls.taxonomy.service.TaxonomyRegistryService;
 import com.strandls.taxonomy.service.exception.TaxonCreationException;
 import com.strandls.taxonomy.service.exception.UnRecongnizedRankException;
 import com.strandls.taxonomy.util.AbstractService;
+import com.strandls.taxonomy.util.HierarchyPlan;
 import com.strandls.taxonomy.util.TaxonomyBatchUploadThread;
 import com.strandls.taxonomy.util.TaxonomyCache;
 import com.strandls.taxonomy.util.TaxonomyEventProducer;
@@ -1631,6 +1632,34 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		assign.setTargetMatchDatabaseName(cols[3] != null ? cellText(row.getCell(cols[3])) : null);
 	}
 
+	/** Uses the sheet's hierarchy, and lists the taxa to move, when it differs from the stored one. */
+	private static boolean applySheetHierarchy(BatchUpload assign, List<Rank> ranks, Map<String, String> rowHier,
+			String ownRank, String ownPath, String suffix) {
+		List<String> names = new ArrayList<>();
+		List<String> paths = new ArrayList<>();
+		for (Rank rank : ranks.reversed()) {
+			if (rank.getName().equals(ownRank)) {
+				break;
+			}
+			if (rowHier != null && rowHier.containsKey(rank.getName())) {
+				names.add(rank.getName());
+				paths.add(rowHier.get(rank.getName()));
+			}
+		}
+		if (ownPath != null) {
+			names.add(ownRank);
+			paths.add(ownPath);
+		}
+		Map<String, String> moves = new HashMap<>();
+		String hierarchy = HierarchyPlan.build(names, paths, moves);
+		if (moves.isEmpty()) {
+			return false;
+		}
+		assign.setHierarchy(hierarchy + suffix);
+		assign.setUpdateHier(moves);
+		return true;
+	}
+
 	private static boolean hasTargetSource(BatchUpload assign) {
 		return assign.getTargetNameSourceId() != null || assign.getTargetViaDatasource() != null
 				|| assign.getTargetMatchId() != null || assign.getTargetMatchDatabaseName() != null;
@@ -1895,6 +1924,11 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 						update = true;
 					} else {
 						assign.setStatus(String.valueOf(matchedStatusCell));
+						if ("ACCEPTED".equals(assign.getStatus()) && position.equals("CLEAN") && rankCell != null
+								&& applySheetHierarchy(assign, ranks, hierMap.get(row.getRowNum()),
+										rankCell.toString().toLowerCase(), cellText(row.getCell(7)), "")) {
+							update = true;
+						}
 					}
 					Cell matchedAcceptedId = row.getCell(9);
 					if (matchedAcceptedId != null && acceptedCell != null && !String.valueOf(acceptedCell).equals("")
@@ -1994,6 +2028,10 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 						String hierarchylast = ";" + rankCell.toString().toLowerCase() + ":" + String.valueOf(cell)
 								+ "#";
 						assign.setHierarchy(hierarchy + hierarchylast);
+						if (validate && "CLEAN".equals(assign.getPosition())) {
+							applySheetHierarchy(assign, ranks, hierMap.get(row.getRowNum()),
+									rankCell.toString().toLowerCase(), null, hierarchylast);
+						}
 						assign.setAction(validate ? "CREATE" : "ERROR");
 					}
 					assign.setSynonyms(synonymMap.get(row.getRowNum()));

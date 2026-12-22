@@ -290,7 +290,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 			List<String> changes = new ArrayList<>();
 			Long acceptedId = null;
 			try {
-				acceptedId = applyUpdate(req, updates, updateIds, taxonIds, createMapping, userId, changes);
+				acceptedId = applyUpdate(req, updates, updateIds, taxonIds, createMapping, userId, counters, changes);
 				if (acceptedId == null) {
 					continue;
 				}
@@ -451,6 +451,31 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	}
 
 	/**
+	 * Current path of an existing taxon, after moving it (and everything below it)
+	 * under parentPath if the row's updateHier asks for it. Paths start with ".".
+	 */
+	private StringBuilder existingPath(CharSequence parentPath, String id, BatchUpload req, List<Long> taxonIds) {
+		Long taxonId = Long.valueOf(id);
+		String newPath = parentPath + "." + id;
+		TaxonomyRegistry registry = taxonomyRegistryDao.findbyTaxonomyId(taxonId, null);
+		if (registry == null) {
+			return new StringBuilder(newPath);
+		}
+		String oldPath = "." + registry.getPath();
+		if (req.getUpdateHier() == null || !req.getUpdateHier().containsKey(id) || newPath.equals(oldPath)) {
+			return new StringBuilder(oldPath);
+		}
+		if (newPath.startsWith(oldPath + ".") || taxonomyDao.updatePath(newPath.substring(1), registry.getPath()) == 0) {
+			throw new IllegalStateException("Could not move taxon " + id + " from " + oldPath + " to " + newPath);
+		}
+		List<Long> movedIds = taxonomyDao.getAllChildren(taxonId);
+		taxonIds.addAll(movedIds);
+		taxonIds.addAll(acceptedSynonymDao.findSynonymIdsByAcceptedIds(movedIds));
+		logHierarchyEdited(taxonId);
+		return new StringBuilder(newPath);
+	}
+
+	/**
 	 * Creates missing nodes of the hierarchy. Returns the last created taxon id.
 	 */
 	private Long createHierarchy(BatchUpload req, Long userId, BatchCounters counters, List<Long> taxonIds,
@@ -459,7 +484,9 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		Long acceptedId = null;
 
 		TaxonomyStatus status = TaxonomyStatus.fromValue(req.getStatus());
-		TaxonomyPosition position = TaxonomyPosition.fromValue(req.getPosition());
+		// "OLD#NEW" when the position changes
+		TaxonomyPosition position = TaxonomyPosition
+				.fromValue(req.getPosition().substring(req.getPosition().indexOf('#') + 1));
 
 		if (status.equals(TaxonomyStatus.ACCEPTED)) {
 
@@ -490,7 +517,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				String id = nameAndId.length > 1 ? nameAndId[1] : null;
 
 				if (id != null && !id.isBlank()) {
-					path.append(".").append(id);
+					path = existingPath(path, id, req, taxonIds);
 					continue;
 				}
 
@@ -545,7 +572,8 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	}
 
 	private Long applyUpdate(BatchUpload req, List<TaxonomyBulkUpdateData> updates, List<Long> updateIds,
-			List<Long> taxonIds, Map<ParsedName, Long> createMapping, Long userId, List<String> changes) {
+			List<Long> taxonIds, Map<ParsedName, Long> createMapping, Long userId, BatchCounters counters,
+			List<String> changes) {
 		Long acceptedId = (long) Double.parseDouble(req.getTaxonId());
 
 		System.out.println(req.getHierarchy());
@@ -637,15 +665,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 					}
 
 					if (id != null && !id.isBlank()) {
-						path.append(".").append(id);
-						String taxonPath = taxonomyRegistryDao.findbyTaxonomyId(Long.parseLong(id), null).getPath();
-						if (req.getUpdateHier() != null && req.getUpdateHier().containsKey(id)) {
-							List<Long> acceptedIds = taxonomyDao.getAllChildren(Long.parseLong(id));
-							taxonIds.addAll(acceptedIds);
-							taxonIds.addAll(acceptedSynonymDao.findSynonymIdsByAcceptedIds(acceptedIds));
-							taxonomyDao.updatePath(path.toString().substring(1), taxonPath);
-							logHierarchyEdited(Long.parseLong(id));
-						}
+						path = existingPath(path, id, req, taxonIds);
 						continue;
 					}
 
@@ -748,6 +768,9 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				update.setAcceptedBreadCrumbs(breadCrumbs);
 				break;
 			}
+		} else if (req.getUpdateHier() != null && !req.getUpdateHier().isEmpty()) {
+			// Already accepted: only the hierarchy changes
+			createHierarchy(req, userId, counters, taxonIds, createMapping);
 		}
 
 		if (req.getScientificName().contains("#")) {
