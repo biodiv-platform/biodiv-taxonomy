@@ -265,11 +265,13 @@ public final class NameMatchingResultReader {
 					continue;
 				}
 				String hierText = hierCell.toString();
-				List<Object> matches = hierCache.get(hierText);
+				// The same name can be used at two ranks, e.g. class and genus Appendicularia
+				String cacheKey = rankName + "#" + hierText;
+				List<Object> matches = hierCache.get(cacheKey);
 				if (matches == null) {
 					matches = "No match".equals(v) ? new ArrayList<>()
 							: detailedOr(rowNum, TaxonomyNameMatchingThread.DETAIL_RANK, rankName, cellText, v);
-					hierCache.put(hierText, matches);
+					hierCache.put(cacheKey, matches);
 				}
 				hierMap.put(hierText + "#" + cellText + "#" + rankName + "#" + rowNum, matches);
 			}

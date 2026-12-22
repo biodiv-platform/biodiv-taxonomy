@@ -58,6 +58,12 @@ public class TaxonomyNameMatchingThread implements Runnable {
 
 	private static final int MAX_CELL_LENGTH = 32767;
 
+	/** Column of the uploaded sheet that holds the rank of the given name. */
+	private static final Set<String> RANK_HEADERS = Set.of("rank", "taxon rank", "taxonrank");
+	private static final Set<String> RANKS = Set.of("kingdom", "phylum", "class", "order", "superfamily", "family",
+			"subfamily", "tribe", "genus", "subgenus", "species", "infraspecies");
+	private static final Set<String> INFRASPECIFIC_RANKS = Set.of("subspecies", "variety", "form");
+
 	private static final String MATCH_SEPARATOR = " | ";
 	private static final String MISSING = "-";
 
@@ -90,8 +96,8 @@ public class TaxonomyNameMatchingThread implements Runnable {
 	private Map<String, ParsedName> parsedNames = new HashMap<>();
 	private Map<String, List<Object>> matchResults = new HashMap<>();
 	private Map<Long, Long> speciesIds = new HashMap<>();
-	private Map<String, String> hierFirstCell = new HashMap<>();
 	private Map<Integer, String> rankMap = new HashMap<>();
+	private int givenRankCol = -1;
 
 	public TaxonomyNameMatchingThread(FormDataBodyPart filePart, Integer index, Integer synonym, Integer cname,
 			String rank, EsServicesApi esServicesApi, UtilityServiceApi utilityServiceApi) {
@@ -153,6 +159,11 @@ public class TaxonomyNameMatchingThread implements Runnable {
 				logger.error("Uploaded sheet has no header row; nothing to match");
 				return;
 			}
+			for (Cell header : headersRow) {
+				if (givenRankCol == -1 && RANK_HEADERS.contains(header.toString().trim().toLowerCase())) {
+					givenRankCol = header.getColumnIndex();
+				}
+			}
 
 			Set<String> namesToParse = new LinkedHashSet<>();
 			for (Row row : sheet) {
@@ -207,16 +218,16 @@ public class TaxonomyNameMatchingThread implements Runnable {
 
 				// Main name
 				addMatchQuery(matchQueries, cellText, canonicalOf(parsedNames, cellText));
+				if (givenRank(row) != null) {
+					// Used when the exact name only exists at another rank
+					addMatchQuery(matchQueries, null, canonicalOf(parsedNames, cellText));
+				}
 
-				// Hierarchy columns (first occurrence of each canonical only)
+				// Hierarchy columns: by canonical name only, the rank is checked on the results
 				for (Integer hierIndex : rankMap.keySet()) {
 					Cell hiercell = row.getCell(hierIndex);
 					if (hiercell != null) {
-						String hierCanonical = canonicalOf(parsedNames, hiercell.toString());
-						if (hierCanonical != null && !hierFirstCell.containsKey(hierCanonical)) {
-							hierFirstCell.put(hierCanonical, cellText);
-							addMatchQuery(matchQueries, cellText, hierCanonical);
-						}
+						addMatchQuery(matchQueries, null, canonicalOf(parsedNames, hiercell.toString()));
 					}
 				}
 			}
@@ -289,6 +300,27 @@ public class TaxonomyNameMatchingThread implements Runnable {
 
 	private Cell origCell(Row row, int originalCol) {
 		return row.getCell(originalCol + colOffset);
+	}
+
+	/**
+	 * Rank given for the name in this row, or null when the sheet has no rank column
+	 * or the value isn't a rank we know (then names of every rank are matched).
+	 */
+	private String givenRank(Row row) {
+		Cell cell = givenRankCol == -1 ? null : origCell(row, givenRankCol);
+		String value = cell == null ? "" : cell.toString().trim().toLowerCase();
+		if (INFRASPECIFIC_RANKS.contains(value)) {
+			return "infraspecies";
+		}
+		return RANKS.contains(value) ? value : null;
+	}
+
+	/** The matches of the given rank; all of them when no rank is given. */
+	private static List<Object> ofRank(List<Object> matches, String rank) {
+		if (rank == null) {
+			return matches;
+		}
+		return matches.stream().filter(m -> rank.equalsIgnoreCase(fmt(((Map<?, ?>) m).get("rank")).trim())).toList();
 	}
 
 	private void startDetailsSheet(Workbook workbook) {
@@ -403,7 +435,11 @@ public class TaxonomyNameMatchingThread implements Runnable {
 			if (canonical == null) {
 				status = "Could not parse";
 			} else {
-				matches = lookupMatches(matchResults, cellText, canonical);
+				String givenRank = givenRank(row);
+				matches = ofRank(lookupMatches(matchResults, cellText, canonical), givenRank);
+				if (matches.isEmpty() && givenRank != null) {
+					matches = ofRank(lookupMatches(matchResults, null, canonical), givenRank);
+				}
 				if (matches.isEmpty()) {
 					status = "No match";
 				} else if (matches.size() == 1) {
@@ -500,8 +536,8 @@ public class TaxonomyNameMatchingThread implements Runnable {
 				if (canonical == null) {
 					value = "Could not parse";
 				} else {
-					List<Object> hierMatches = lookupMatches(matchResults,
-							hierFirstCell.getOrDefault(canonical, cellText), canonical);
+					List<Object> hierMatches = ofRank(lookupMatches(matchResults, null, canonical),
+							rankMap.get(hierIndex));
 					value = hierMatches.isEmpty() ? "No match" : describeMatches(hierMatches);
 					if (!hierMatches.isEmpty()) {
 						addDetail(row.getRowNum(), DETAIL_RANK, rankMap.get(hierIndex), hierMatches);
