@@ -337,6 +337,31 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		return taxonomyDefinition;
 	}
 
+	private void logTaxonCreated(HttpServletRequest request, TaxonomyDefinition taxon) {
+		logTaxon(request, "Taxon created", taxon, null);
+	}
+
+	/** Logs a change with the full details of the taxon; does nothing when nothing changed. */
+	private void logTaxonChanged(HttpServletRequest request, String activityType, TaxonomyDefinition taxon,
+			List<String> changes) {
+		if (!changes.isEmpty()) {
+			logTaxon(request, activityType, taxon, changes);
+		}
+	}
+
+	private void logTaxon(HttpServletRequest request, String activityType, TaxonomyDefinition taxon,
+			List<String> changes) {
+		logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION),
+				LogActivities.taxonDescription(activityType, taxon, storedHierarchy(taxon.getId()), changes),
+				taxon.getId(), taxon.getId(), "taxonomy", taxon.getId(), activityType);
+	}
+
+	/** Names from the root down to the taxon; empty when it is not in the tree. */
+	private String storedHierarchy(Long taxonId) {
+		return taxonomyRegistryDao.getPathToRoot(taxonId, null).stream().map(TaxonomyRegistryResponse::getName)
+				.collect(Collectors.joining("->"));
+	}
+
 	private List<TaxonomyDefinition> addTaxonomy(HttpServletRequest request, TaxonomySave taxonomyData)
 			throws ApiException, TaxonCreationException, UnRecongnizedRankException {
 
@@ -377,11 +402,10 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					sourceId, userId);
 			taxonomyDefinitions.add(taxonomyDefinition);
 
-			// taxonomy Creation activity
-			String desc = "Taxon created : " + taxonomyDefinition.getName();
-			logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-					taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy", taxonomyDefinition.getId(),
-					"Taxon created");
+			// Accepted names are logged after they are in the tree, so the activity has the hierarchy
+			if (!status.equals(TaxonomyStatus.ACCEPTED)) {
+				logTaxonCreated(request, taxonomyDefinition);
+			}
 
 			// If the status is accepted add node to registry
 			if (status.equals(TaxonomyStatus.ACCEPTED)) {
@@ -389,6 +413,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 				path.append(".");
 				path.append(taxonId);
 				taxonomyRegistryDao.createRegistry(null, path.toString(), rankName, taxonId, userId, null);
+				logTaxonCreated(request, taxonomyDefinition);
 
 				Map<String, ParsedName> rankToParsedName = new HashMap<>();
 
@@ -421,11 +446,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 									position, source, sourceId, userId);
 							taxonomyDefinitions.add(taxonomyDefinition);
 
-//						taxonomy Creation activity
-							desc = "Taxon created : " + taxonomyDefinition.getName();
-							logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-									taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy",
-									taxonomyDefinition.getId(), "Taxon created");
 
 							rPath.append(".");
 							rPath.append(taxonomyDefinition.getId());
@@ -435,6 +455,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 
 							taxonomyRegistryDao.createRegistry(null, rPath.toString(), rank, taxonomyDefinition.getId(),
 									userId, null);
+							logTaxonCreated(request, taxonomyDefinition);
 						}
 					} else {
 						rPath.append(".");
@@ -613,16 +634,13 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					TaxonomyStatus.ACCEPTED, position, source, sourceId, userId);
 			createdHierarchy.put(highestRankName, taxonomyDefinition);
 
-			String desc = "Taxon created : " + taxonomyDefinition.getName();
-			logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-					taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy", taxonomyDefinition.getId(),
-					"Taxon created");
 
 			// Add the created taxonomy to the registry.
 			Long taxonId = taxonomyDefinition.getId();
 			path.append(".");
 			path.append(taxonId);
 			taxonomyRegistryDao.createRegistry(null, path.toString(), highestRankName, taxonId, userId, null);
+			logTaxonCreated(request, taxonomyDefinition);
 		}
 
 		return createdHierarchy;
@@ -981,6 +999,10 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		String italicisedForm = TaxonomyUtil.getItalicisedForm(parsedName, taxonomyDefinition.getRank());
 		String authorShip = parsedName.getAuthorship() != null ? parsedName.getAuthorship().getVerbatim() : null;
 
+		List<String> changes = new ArrayList<>();
+		LogActivities.recordChange(changes, "Name", taxonomyDefinition.getName(), name);
+		LogActivities.recordChange(changes, "Author", taxonomyDefinition.getAuthorYear(), authorShip);
+
 		taxonomyDefinition.setName(name);
 		taxonomyDefinition.setNormalizedForm(normalizedName);
 		taxonomyDefinition.setCanonicalForm(canonicalName);
@@ -990,11 +1012,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 
 		taxonomyDefinition = taxonomyDao.update(taxonomyDefinition);
 
-		String desc = "Taxon name updated : " + taxonomyDefinition.getName();
-
-		logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-				taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy", taxonomyDefinition.getId(),
-				"Taxon name updated");
+		logTaxonChanged(request, "Taxon name updated", taxonomyDefinition, changes);
 
 		List<Long> taxonIds = taxonomyDao.getAllChildren(taxonId);
 		taxonIds.addAll(acceptedSynonymDao.findSynonymIdsByAcceptedIds(taxonIds));
@@ -1040,6 +1058,8 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 		}
 
 		String oldRank = taxonomyDefinition.getRank();
+		String oldHierarchy = storedHierarchy(taxonId);
+		List<String> changes = new ArrayList<>();
 
 		if (taxonomyDefinition.getStatus().equalsIgnoreCase(taxonomyStatus.name())) {
 
@@ -1048,15 +1068,13 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 						&& !taxonomyStatusUpdate.getRank().equalsIgnoreCase("infraspecies")) {
 					throw new IllegalArgumentException("Can only update rank for species and infraspecies rank");
 				}
-				String desc = "Taxon rank updated : " + taxonomyDefinition.getRank() + "-->"
-						+ taxonomyStatusUpdate.getRank();
+				LogActivities.recordChange(changes, "Rank", oldRank, taxonomyStatusUpdate.getRank());
 				taxonomyDefinition.setRank(taxonomyStatusUpdate.getRank());
 
 				taxonomyDefinition = taxonomyDao.update(taxonomyDefinition);
 
-				logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-						taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy", taxonomyDefinition.getId(),
-						"Taxon rank updated");
+				logTaxonChanged(request, "Taxon rank updated", taxonomyDefinition, changes);
+				changes.clear();
 			}
 			// Status is not changed so no need to update.
 			switch (taxonomyStatus) {
@@ -1108,10 +1126,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					taxonIds.add(taxonId);
 					taxonomyESUpdate.pushToElastic(taxonIds);
 
-					String desc = "Taxon hierarchy edited : " + taxonomyDefinition.getName();
-					logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-							taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy",
-							taxonomyDefinition.getId(), "Taxon hierarchy edited");
 				} else {
 					List<Rank> ranks = rankService.getAllBreadcrumbRank(request);
 					Map<String, ParsedName> contributedHierarchy = new HashMap<>();
@@ -1131,11 +1145,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 								if (!taxonIds.contains(taxonomyDefinition.getId())) {
 									taxonIds.add(taxonomyDefinition.getId());
 								}
-								// taxonomy Creation activity
-								String desc = "Taxon created : " + taxonomyDefinition.getName();
-								logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-										taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy",
-										taxonomyDefinition.getId(), "Taxon created");
 								path.append(".");
 								path.append(taxonomyDefinition.getId());
 								if (path.length() > 0 && path.charAt(0) == '.') {
@@ -1143,6 +1152,7 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 								}
 								taxonomyRegistryDao.createRegistry(null, path.toString(), rankName,
 										taxonomyDefinition.getId(), userId, null);
+								logTaxonCreated(request, taxonomyDefinition);
 							} else {
 								String taxonPath = taxonomyRegistryDao
 										.findbyTaxonomyId(checkTaxonomyDefinition.getId(), null).getPath();
@@ -1195,6 +1205,9 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 					taxonIds.add(taxonId);
 					taxonomyESUpdate.pushToElastic(new ArrayList<>(taxonIds));
 				}
+				LogActivities.recordChange(changes, "Hierarchy", oldHierarchy, storedHierarchy(taxonId));
+				// Read again: the CLEAN branch above reuses taxonomyDefinition for new parents
+				logTaxonChanged(request, "Taxon hierarchy edited", taxonomyDao.findById(taxonId), changes);
 				SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
 				sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
 				String timestamp = sdf.format(new Date());
@@ -1230,7 +1243,6 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			return getTaxonomyDetails(taxonId);
 		}
 
-		String desc = "";
 		switch (taxonomyStatus) {
 		// Status is changing from synonym to accepted.
 		case ACCEPTED:
@@ -1267,7 +1279,9 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			taxonomyDefinition = update(taxonomyDefinition);
 
 			// adding desc for activity
-			desc = "Taxon status updated : " + TaxonomyStatus.SYNONYM.name() + "-->" + TaxonomyStatus.ACCEPTED.name();
+			LogActivities.recordChange(changes, "Name Status", TaxonomyStatus.SYNONYM.name(),
+					TaxonomyStatus.ACCEPTED.name());
+			LogActivities.recordChange(changes, "Hierarchy", oldHierarchy, storedHierarchy(taxonId));
 
 			// Update the elastic for all the accepted name it was associated and the node
 			List<Long> taxonIds = new ArrayList<>();
@@ -1331,7 +1345,8 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			taxonomyDefinition = update(taxonomyDefinition);
 
 			// activity description
-			desc = "Taxon status updated : " + TaxonomyStatus.ACCEPTED.name() + "-->" + TaxonomyStatus.SYNONYM.name();
+			LogActivities.recordChange(changes, "Name Status", TaxonomyStatus.ACCEPTED.name(),
+					TaxonomyStatus.SYNONYM.name() + " of " + acceptedTaxonomy.getName() + " (" + newTaxonId + ")");
 
 			// Update elastic search for the taxon
 			taxonomyESUpdate.pushToElastic(taxonIds);
@@ -1361,11 +1376,9 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			break;
 
 		default:
-			logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-					taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy", taxonomyDefinition.getId(),
-					"Taxon status updated");
 			break;
 		}
+		logTaxonChanged(request, "Taxon status updated", taxonomyDefinition, changes);
 
 		return getTaxonomyDetails(taxonomyDefinition.getId());
 	}
@@ -1384,10 +1397,9 @@ public class TaxonomyDefinitionServiceImpl extends AbstractService<TaxonomyDefin
 			taxonomyDefinition.setPosition(position.name());
 			taxonomyDefinition = update(taxonomyDefinition);
 
-			String desc = "Taxon position updated  : " + oldPosition + "-->" + position.name();
-			logActivity.logTaxonomyActivities(request.getHeader(HttpHeaders.AUTHORIZATION), desc,
-					taxonomyDefinition.getId(), taxonomyDefinition.getId(), "taxonomy", taxonomyDefinition.getId(),
-					"Taxon position updated");
+			List<String> changes = new ArrayList<>();
+			LogActivities.recordChange(changes, "Position", oldPosition, position.name());
+			logTaxonChanged(request, "Taxon position updated", taxonomyDefinition, changes);
 
 			SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'");
 			sdf.setTimeZone(TimeZone.getTimeZone("UTC"));

@@ -1,7 +1,9 @@
 /** */
 package com.strandls.taxonomy.service.impl;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +14,7 @@ import com.strandls.activity.pojo.MailData;
 import com.strandls.activity.pojo.SpeciesActivityLogging;
 import com.strandls.activity.pojo.TaxonomyActivityLogging;
 import com.strandls.taxonomy.Headers;
+import com.strandls.taxonomy.pojo.TaxonomyDefinition;
 
 import jakarta.inject.Inject;
 
@@ -65,6 +68,48 @@ public class LogActivities {
 		} catch (Exception e) {
 			logger.error(e.getMessage());
 		}
+	}
+
+	/**
+	 * Full details of a taxon after it was created or changed, one per line (same
+	 * fields as the old Grails activity). A changed field shows "old --> new".
+	 *
+	 * @param activityType starts the first line, before the name
+	 * @param changes      lines added by recordChange, or null for a new taxon
+	 */
+	public static String taxonDescription(String activityType, TaxonomyDefinition taxon, String hierarchy,
+			List<String> changes) {
+		Map<String, String> details = new LinkedHashMap<>();
+		details.put("Name", text(taxon.getName()));
+		details.put("Rank", text(taxon.getRank()));
+		details.put("Position", text(taxon.getPosition()));
+		details.put("Name Status", text(taxon.getStatus()));
+		details.put("Author", text(taxon.getAuthorYear()));
+		details.put("Source", text(taxon.getMatchDatabaseName()));
+		details.put("Via Datasource", text(taxon.getViaDatasource()));
+		details.put("Match Id", text(taxon.getMatchId()));
+		details.put("Name Source Id", text(taxon.getNameSourceId()));
+		details.put("Hierarchy", text(hierarchy));
+		if (changes != null) {
+			for (String change : changes) {
+				String[] fieldAndValue = change.split(" : ", 2);
+				details.put(fieldAndValue[0], fieldAndValue[1]);
+			}
+		}
+		StringBuilder description = new StringBuilder(activityType + " : " + details.remove("Name"));
+		details.forEach((field, value) -> description.append("\n").append(field).append(" : ").append(value));
+		return description.toString();
+	}
+
+	/** Adds "field : old --> new" to changes when the value differs. */
+	public static void recordChange(List<String> changes, String field, String oldValue, String newValue) {
+		if (changes != null && !text(oldValue).equals(text(newValue))) {
+			changes.add(field + " : " + text(oldValue) + " --> " + text(newValue));
+		}
+	}
+
+	private static String text(String value) {
+		return value == null || value.isBlank() ? "-" : value.trim();
 	}
 
 	public static TaxonomyActivityLogging taxonomyActivity(String activityDescription, Long rootObjectId,

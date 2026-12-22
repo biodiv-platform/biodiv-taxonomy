@@ -1,5 +1,7 @@
 package com.strandls.taxonomy.util;
 
+import static com.strandls.taxonomy.service.impl.LogActivities.recordChange;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -9,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -300,7 +303,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 			} catch (Exception e) {
 				rowFailed(counters, "update", req, e);
 			} finally {
-				logUpdated(acceptedId, req, changes);
+				logChanged("Taxon updated", acceptedId, changes);
 			}
 		}
 
@@ -319,23 +322,23 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	private boolean applyTargetSource(TaxonomyDefinition taxon, BatchUpload req, List<String> changes) {
 		boolean changed = false;
 		if (req.getTargetViaDatasource() != null && !req.getTargetViaDatasource().equals(taxon.getViaDatasource())) {
-			recordChange(changes, "Via datasource", taxon.getViaDatasource(), req.getTargetViaDatasource());
+			recordChange(changes, "Via Datasource", taxon.getViaDatasource(), req.getTargetViaDatasource());
 			taxon.setViaDatasource(req.getTargetViaDatasource());
 			changed = true;
 		}
 		if (req.getTargetNameSourceId() != null && !req.getTargetNameSourceId().equals(taxon.getNameSourceId())) {
-			recordChange(changes, "Name source ID", taxon.getNameSourceId(), req.getTargetNameSourceId());
+			recordChange(changes, "Name Source Id", taxon.getNameSourceId(), req.getTargetNameSourceId());
 			taxon.setNameSourceId(req.getTargetNameSourceId());
 			changed = true;
 		}
 		if (req.getTargetMatchId() != null && !req.getTargetMatchId().equals(taxon.getMatchId())) {
-			recordChange(changes, "Match ID", taxon.getMatchId(), req.getTargetMatchId());
+			recordChange(changes, "Match Id", taxon.getMatchId(), req.getTargetMatchId());
 			taxon.setMatchId(req.getTargetMatchId());
 			changed = true;
 		}
 		if (req.getTargetMatchDatabaseName() != null
 				&& !req.getTargetMatchDatabaseName().equals(taxon.getMatchDatabaseName())) {
-			recordChange(changes, "Match database", taxon.getMatchDatabaseName(), req.getTargetMatchDatabaseName());
+			recordChange(changes, "Source", taxon.getMatchDatabaseName(), req.getTargetMatchDatabaseName());
 			taxon.setMatchDatabaseName(req.getTargetMatchDatabaseName());
 			changed = true;
 		}
@@ -345,15 +348,6 @@ public class TaxonomyBatchUploadThread implements Runnable {
 	// ------------------------------------------------------------------
 	// Activity feed
 	// ------------------------------------------------------------------
-
-	private static void recordChange(List<String> changes, String field, Object oldValue, Object newValue) {
-		String oldText = oldValue == null ? "" : String.valueOf(oldValue).trim();
-		String newText = newValue == null ? "" : String.valueOf(newValue).trim();
-		if (changes == null || oldText.equals(newText)) {
-			return;
-		}
-		changes.add(field + ": " + (oldText.isEmpty() ? "-" : oldText) + " --> " + newText);
-	}
 
 	private String describeTaxon(Long taxonId) {
 		try {
@@ -395,8 +389,24 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		}
 	}
 
-	private void logCreated(TaxonomyDefinition taxon) {
-		logTaxon(taxon.getId(), taxon.getId(), "Taxon created", "Taxon created : " + taxon.getName());
+	private void logCreated(TaxonomyDefinition taxon, String hierarchy) {
+		logTaxon(taxon.getId(), taxon.getId(), "Taxon created",
+				LogActivities.taxonDescription("Taxon created", taxon, hierarchy, null));
+	}
+
+	/** Names in "rank:Name#id;rank:Name#id" from the top down to the given entry. */
+	private static String hierarchyNames(String hierarchy, String lastEntry) {
+		List<String> names = new ArrayList<>();
+		for (String entry : hierarchy.split(";")) {
+			String[] rankAndRest = entry.split(":", 2);
+			if (rankAndRest.length == 2) {
+				names.add(rankAndRest[1].split("#", 2)[0]);
+			}
+			if (entry.equals(lastEntry)) {
+				break;
+			}
+		}
+		return String.join("->", names);
 	}
 
 	private void logSynonymAdded(Long acceptedId, Long synonymId, String synonymName) {
@@ -414,25 +424,35 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		logTaxon(taxonId, commonName.getId(), "Added common name", "Added common name : " + commonName.getName());
 	}
 
-	private void logHierarchyEdited(Long taxonId) {
-		logTaxon(taxonId, taxonId, "Taxon hierarchy edited", "Taxon hierarchy edited : " + taxonName(taxonId));
+	/** Names from the root down to the taxon; empty when it is not in the tree. */
+	private String storedHierarchy(Long taxonId) {
+		return taxonomyRegistryDao.getPathToRoot(taxonId, null).stream().map(TaxonomyRegistryResponse::getName)
+				.collect(Collectors.joining("->"));
 	}
 
-	private void logPositionUpdated(Long taxonId, String oldPosition, String newPosition) {
-		if (newPosition == null || newPosition.equals(oldPosition)) {
-			return;
-		}
-		logTaxon(taxonId, taxonId, "Taxon position updated",
-				"Taxon position updated  : " + oldPosition + "-->" + newPosition);
-	}
-
-	private void logUpdated(Long taxonId, BatchUpload req, List<String> changes) {
+	/** Logs a change with the full details of the taxon as it is now. */
+	private void logChanged(String activityType, Long taxonId, List<String> changes) {
 		if (taxonId == null || changes.isEmpty()) {
 			return;
 		}
-		String[] names = req.getScientificName().split("#");
-		String desc = "Taxon updated : " + names[names.length - 1] + "\n" + String.join("\n", changes);
-		logTaxon(taxonId, taxonId, "Taxon updated", desc);
+		TaxonomyDefinition taxon = taxonomyDao.findById(taxonId);
+		if (taxon == null) {
+			return;
+		}
+		logTaxon(taxonId, taxonId, activityType,
+				LogActivities.taxonDescription(activityType, taxon, storedHierarchy(taxonId), changes));
+	}
+
+	private void logHierarchyEdited(Long taxonId, String oldHierarchy) {
+		List<String> changes = new ArrayList<>();
+		recordChange(changes, "Hierarchy", oldHierarchy, storedHierarchy(taxonId));
+		logChanged("Taxon hierarchy edited", taxonId, changes);
+	}
+
+	private void logPositionUpdated(Long taxonId, String oldPosition, String newPosition) {
+		List<String> changes = new ArrayList<>();
+		recordChange(changes, "Position", oldPosition, newPosition);
+		logChanged("Taxon position updated", taxonId, changes);
 	}
 
 	private boolean isCreateRequest(BatchUpload req) {
@@ -465,13 +485,14 @@ public class TaxonomyBatchUploadThread implements Runnable {
 		if (req.getUpdateHier() == null || !req.getUpdateHier().containsKey(id) || newPath.equals(oldPath)) {
 			return new StringBuilder(oldPath);
 		}
+		String oldHierarchy = storedHierarchy(taxonId);
 		if (newPath.startsWith(oldPath + ".") || taxonomyDao.updatePath(newPath.substring(1), registry.getPath()) == 0) {
 			throw new IllegalStateException("Could not move taxon " + id + " from " + oldPath + " to " + newPath);
 		}
 		List<Long> movedIds = taxonomyDao.getAllChildren(taxonId);
 		taxonIds.addAll(movedIds);
 		taxonIds.addAll(acceptedSynonymDao.findSynonymIdsByAcceptedIds(movedIds));
-		logHierarchyEdited(taxonId);
+		logHierarchyEdited(taxonId, oldHierarchy);
 		return new StringBuilder(newPath);
 	}
 
@@ -534,7 +555,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 						taxonomyDefinition = update(taxonomyDefinition);
 					}
 					counters.givenCreated++;
-					logCreated(taxonomyDefinition);
+					logCreated(taxonomyDefinition, hierarchyNames(req.getHierarchy(), entry));
 
 					Long taxonId = taxonomyDefinition.getId();
 					acceptedId = taxonId;
@@ -561,7 +582,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				}
 				Long rowAcceptedId = (long) Double.parseDouble(req.getAcceptedId());
 				acceptedSynonymDao.createAcceptedSynonym(rowAcceptedId, taxonomyDefinition.getId());
-				logCreated(taxonomyDefinition);
+				logCreated(taxonomyDefinition, null);
 				logSynonymAdded(rowAcceptedId, taxonomyDefinition.getId(), taxonomyDefinition.getName());
 				acceptedId = taxonomyDefinition.getId();
 			} catch (UnRecongnizedRankException | TaxonCreationException e) {
@@ -605,7 +626,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 			AcceptedSynonym acceptedSynonym = acceptedSynonymDao.findByAccpetedIdSynonymId(prevAcceptedId, acceptedId);
 			acceptedSynonym.setAcceptedId(newTaxonId);
 			acceptedSynonymDao.update(acceptedSynonym);
-			recordChange(changes, "Accepted name", describeTaxon(prevAcceptedId), describeTaxon(newTaxonId));
+			recordChange(changes, "Accepted Name", describeTaxon(prevAcceptedId), describeTaxon(newTaxonId));
 
 			taxonIds.add(prevAcceptedId);
 			taxonIds.add(newTaxonId);
@@ -683,7 +704,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 						path.append(".").append(htaxonomyDefinition.getId());
 						taxonomyRegistryDao.createRegistry(null, path.toString().substring(1), rank,
 								htaxonomyDefinition.getId(), userId, null);
-						logCreated(htaxonomyDefinition);
+						logCreated(htaxonomyDefinition, hierarchyNames(req.getHierarchy(), entry));
 
 						createMapping.put(parsedName, htaxonomyDefinition.getId());
 
@@ -694,11 +715,11 @@ public class TaxonomyBatchUploadThread implements Runnable {
 
 				taxonomyDefinition.setStatus(TaxonomyStatus.ACCEPTED.name());
 				taxonomyDefinition = update(taxonomyDefinition);
-				recordChange(changes, "Status", TaxonomyStatus.SYNONYM.name(), TaxonomyStatus.ACCEPTED.name());
+				recordChange(changes, "Name Status", TaxonomyStatus.SYNONYM.name(), TaxonomyStatus.ACCEPTED.name());
 
 				taxonomyRegistryDao.createRegistry(null, path.toString().substring(1), lastRank, acceptedId, userId,
 						null);
-				logHierarchyEdited(acceptedId);
+				recordChange(changes, "Hierarchy", null, storedHierarchy(acceptedId));
 
 				hierar = taxonomyRegistryDao.getPathToRoot(acceptedId, null);
 				List<Breadcrumb> breadCrumbs = new ArrayList<>();
@@ -749,7 +770,7 @@ public class TaxonomyBatchUploadThread implements Runnable {
 					taxonomyRegistryDao.delete(oldTaxonomyRegistry);
 				}
 				taxonomyDefinition = update(taxonomyDefinition);
-				recordChange(changes, "Status", TaxonomyStatus.ACCEPTED.name(),
+				recordChange(changes, "Name Status", TaxonomyStatus.ACCEPTED.name(),
 						TaxonomyStatus.SYNONYM.name() + " of " + acceptedTaxonomy.getName() + " (" + newTaxonId + ")");
 
 				update.setTargetId(acceptedId);
@@ -770,7 +791,9 @@ public class TaxonomyBatchUploadThread implements Runnable {
 			}
 		} else if (req.getUpdateHier() != null && !req.getUpdateHier().isEmpty()) {
 			// Already accepted: only the hierarchy changes
+			String oldHierarchy = storedHierarchy(acceptedId);
 			createHierarchy(req, userId, counters, taxonIds, createMapping);
+			recordChange(changes, "Hierarchy", oldHierarchy, storedHierarchy(acceptedId));
 		}
 
 		if (req.getScientificName().contains("#")) {
@@ -786,8 +809,9 @@ public class TaxonomyBatchUploadThread implements Runnable {
 				taxonomyDefinition.setBinomialForm(TaxonomyUtil.getBinomialName(canonicalName));
 				taxonomyDefinition
 						.setItalicisedForm(TaxonomyUtil.getItalicisedForm(parsedName, taxonomyDefinition.getRank()));
-				taxonomyDefinition.setAuthorYear(
-						parsedName.getAuthorship() != null ? parsedName.getAuthorship().getVerbatim() : null);
+				String author = parsedName.getAuthorship() != null ? parsedName.getAuthorship().getVerbatim() : null;
+				recordChange(changes, "Author", taxonomyDefinition.getAuthorYear(), author);
+				taxonomyDefinition.setAuthorYear(author);
 				taxonomyDefinition = update(taxonomyDefinition);
 
 				List<Long> renamedIds = taxonomyDao.getAllChildren(acceptedId);
@@ -924,8 +948,10 @@ public class TaxonomyBatchUploadThread implements Runnable {
 					}
 
 					taxonomyDefinition = update(taxonomyDefinition);
-					logTaxon(taxonId, taxonId, "Taxon status updated", "Taxon status updated : "
-							+ TaxonomyStatus.ACCEPTED.name() + "-->" + TaxonomyStatus.SYNONYM.name());
+					List<String> changes = new ArrayList<>();
+					recordChange(changes, "Name Status", TaxonomyStatus.ACCEPTED.name(), TaxonomyStatus.SYNONYM.name()
+							+ " of " + acceptedTaxonomy.getName() + " (" + newTaxonId + ")");
+					logChanged("Taxon status updated", taxonId, changes);
 					logSynonymAdded(newTaxonId, taxonId, taxonomyDefinition.getName());
 
 					TaxonomyBulkUpdateData update = new TaxonomyBulkUpdateData();

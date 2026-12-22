@@ -12,9 +12,11 @@ import java.util.regex.Pattern;
 
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.util.NumberToTextConverter;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -180,7 +182,7 @@ public final class NameMatchingResultReader {
 			StringBuilder rowValues = new StringBuilder();
 			for (int i = 0; i < headers.size(); i++) {
 				Cell c = orig(row, i);
-				rowValues.append(c != null ? c.toString() : "").append("#");
+				rowValues.append(uploadedText(c)).append("#");
 			}
 
 			String status = resultText(row, COL_MATCH_STATUS);
@@ -572,6 +574,14 @@ public final class NameMatchingResultReader {
 
 	private static String emptyToNull(String s) {
 		return s == null || s.isEmpty() ? null : s;
+	}
+
+	/** Uploaded value as text: 12345 stays "12345", not "12345.0". */
+	private static String uploadedText(Cell cell) {
+		if (cell != null && cell.getCellType() == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell)) {
+			return NumberToTextConverter.toText(cell.getNumericCellValue());
+		}
+		return text(cell);
 	}
 
 	private static String text(Cell cell) {
